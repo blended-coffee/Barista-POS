@@ -28,5 +28,7 @@ QtObject {
     readonly property int title: 20
     readonly property int hero: 40
     readonly property int quick: 150
+    readonly property int fade: 260  // between light and dark
+    readonly property real picture: dark ? 0.82 : 1  // photos are made for light pages
     readonly property var digits: ({ "tnum": 1 })
 }

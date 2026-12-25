@@ -1,20 +1,31 @@
-"""Sends raw bytes to a receipt or kitchen printer."""
+"""Sends tickets to a receipt, kitchen or office printer."""
 
 import socket
 import subprocess
 import sys
+
+from .find_printers import only_takes_pages, stuck_jobs
+from .tickets import Page
 
 
 class PrinterError(Exception):
     """Message is shown to the user."""
 
 
-def send(kind: str, target: str, data: bytes, timeout: float = 5) -> None:
+def send(kind: str, target: str, data: bytes | Page, timeout: float = 5) -> None:
     """Print, or raise PrinterError. Success means the printer or its queue accepted the data."""
     if not target:
         raise PrinterError("Enter the printer's name or address in Setup.")
+    if kind == "system" and sys.platform != "win32":
+        _check_queue(target, data)
     try:
-        if kind == "network":
+        if isinstance(data, Page):
+            if kind != "system":
+                raise PrinterError("An office printer has to be installed on this computer first.")
+            from .pages import print_page
+
+            print_page(target, data)
+        elif kind == "network":
             _network(target, data, timeout)
         elif kind == "device":
             with open(target, "wb", buffering=0) as device:
@@ -37,6 +48,15 @@ def send(kind: str, target: str, data: bytes, timeout: float = 5) -> None:
         raise PrinterError(e.stderr.decode(errors="replace").strip() or f"Couldn't print to {target}.") from None
     except OSError as e:
         raise PrinterError(f"Couldn't print to {target}: {e.strerror or e}.") from None
+
+
+def _check_queue(target: str, data: bytes | Page) -> None:
+    """The system accepts jobs that will never print, so look first. Nothing has been sent yet."""
+    if not isinstance(data, Page) and only_takes_pages(target):
+        raise PrinterError("This is an office printer. Choose Office printer under its name in Setup.")
+    if waiting := stuck_jobs(target):
+        jobs = "an older job is" if waiting == 1 else f"{waiting} older jobs are"
+        raise PrinterError(f"Nothing was sent, because {jobs} stuck on this printer. Clear its queue on this computer, then print again.")
 
 
 def _network(target: str, data: bytes, timeout: float) -> None:

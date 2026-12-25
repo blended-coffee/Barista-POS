@@ -1,6 +1,6 @@
 import argparse
+import shutil
 import sys
-import tempfile
 from pathlib import Path
 
 import shiboken6
@@ -20,6 +20,7 @@ def build(folder: Path, demo: bool = False):
     app = QGuiApplication.instance()
     if not app:
         app = QGuiApplication(sys.argv[:1])
+    if QQuickStyle.name() != "Basic":  # it can only be set before the first window
         QQuickStyle.setStyle("Basic")
     app.setApplicationName("Barista POS")
     for font in sorted((UI / "fonts").glob("*.ttf")):
@@ -29,7 +30,8 @@ def build(folder: Path, demo: bool = False):
     if demo:
         from .demo import load
 
-        load(backend.db, backend.images)
+        if not backend.db.count_items():
+            load(backend.db, backend.images)
         if not backend.registers:
             backend.createRegister("Demo register", "DEMO", "retail", "Demo Shop", "₱")
             backend.leaveRegister()  # start at the list, like the real app
@@ -53,8 +55,9 @@ def run(folder: Path, demo: bool = False) -> int:
 def close(app, backend, engine) -> None:
     """Take the window down before the backend it is bound to."""
     QThreadPool.globalInstance().waitForDone()
-    backend.floor.printers.waitForDone()
-    app.processEvents()  # let finished tickets be recorded as sent
+    for pool in (backend.floor.printers, backend.sales.printers, backend.pay.terminals):
+        pool.waitForDone()
+    app.processEvents()  # let finished tickets and card payments be recorded
     app.removeEventFilter(backend)
     for window in engine.rootObjects():
         shiboken6.delete(window)
@@ -64,11 +67,15 @@ def close(app, backend, engine) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="barista-pos")
-    parser.add_argument("--demo", action="store_true", help="try the app with sample items")
+    parser.add_argument("--demo", action="store_true", help="try the app with sample items, kept apart from your own data")
+    parser.add_argument("--reset-demo", action="store_true", help="start the demo again from nothing")
     args = parser.parse_args()
-    if args.demo:
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-            return run(Path(folder), demo=True)
+    if args.demo or args.reset_demo:
+        folder = data_dir() / "demo"
+        if args.reset_demo:
+            shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(exist_ok=True)
+        return run(folder, demo=True)
     return run(data_dir())
 
 

@@ -9,6 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import (
     Property, QAbstractListModel, QEvent, QModelIndex, QObject, QRunnable, Qt, QThreadPool, QUrl, Signal, Slot,
 )
+from PySide6.QtGui import QGuiApplication
 
 from ..config import Settings, check_register
 from ..core.cart import Cart, CartError
@@ -19,15 +20,28 @@ from ..erpnext.client import ERPNextClient, ERPNextError
 from ..erpnext.pull import (
     check_access, download_images, image_path, list_profiles, pull_catalog, rules_from_profile,
 )
-from ..hardware.scanner import KeyBurst
+from ..hardware.find_printers import find_printers
+from ..hardware.scanner import KeyBurst, SerialScanner
+from ..hardware.terminal import DRIVERS
+from ..hardware.tickets import OFFICE
 from .data import DataEditor
 from .floor import Floor
+from .pay import Pay
+from .sales import SalesDesk
 
 PAGE = 60
+SCHEMES = {"system": Qt.ColorScheme.Unknown, "light": Qt.ColorScheme.Light, "dark": Qt.ColorScheme.Dark}
+# Settings the Setup screen may change directly.
+OPTIONS = ("receipt_auto", "receipt_footer", "drawer", "terminal", "scanner_port", "submit_invoices", "customer_screen")
 
 
 def _local_date(utc: str) -> str:
     return datetime.fromisoformat(utc).astimezone().date().isoformat() if utc else ""
+
+
+def _paper(kind: str, width: int) -> int:
+    """Only an installed printer has a driver to print office pages with."""
+    return 42 if width == OFFICE and kind in ("network", "device") else width
 
 
 class ListModel(QAbstractListModel):
@@ -129,6 +143,8 @@ class Backend(QObject):
     cartChanged = Signal()
     catalogChanged = Signal()
     settingsChanged = Signal()
+    darkChanged = Signal()
+    printersChanged = Signal()
     busyChanged = Signal()
     profilesChanged = Signal()
     message = Signal(str, str)  # kind (info, good, bad), text
@@ -142,12 +158,20 @@ class Backend(QObject):
         self.db = Database(folder / "pos.db")
         Settings.import_file(self.db.conn, folder)
         self.settings = Settings()  # until a register is chosen
+        self._appearance = self.db.meta("appearance") or (
+            "dark" if any(r.dark for r in Settings.registers(self.db.conn)) else "system"
+        )
+        self._hints = QGuiApplication.styleHints()
+        self._hints.colorSchemeChanged.connect(self._scheme_changed)
+        self._hints.setColorScheme(SCHEMES[self._appearance])
         self._signed_in = False
         self.records = Records(self.db.conn)
         self.cart = Cart()
         self._profile: dict = {}
         self._busy, self._profiles = "", []
-        self._on_success = None
+        self._on_success = self._on_failure = None
+        self._printers: list[dict] = []
+        self._finding = False
         self._jobs = set()  # keeps running jobs alive
         self._scan_on = True
         self._burst = KeyBurst()
@@ -155,6 +179,11 @@ class Backend(QObject):
         self._cart_model = CartModel(self)
         self._data = DataEditor(self)
         self._floor = Floor(self)
+        self._sales = SalesDesk(self)
+        self._pay = Pay(self)
+        self._scanner = SerialScanner(self)
+        self._scanner.code.connect(self._scan)
+        self._scanner.lost.connect(lambda text: self.message.emit("bad", text))
         self.reload_catalog()
 
     @Property(QObject, constant=True)
@@ -164,6 +193,19 @@ class Backend(QObject):
     @Property(QObject, constant=True)
     def floor(self):
         return self._floor
+
+    @Property(QObject, constant=True)
+    def pay(self):
+        return self._pay
+
+    @Property(QObject, constant=True)
+    def sales(self):
+        return self._sales
+
+    @property
+    def profile(self) -> dict:
+        """The downloaded POS Profile, or the register's own settings in the same shape."""
+        return self._profile
 
     # Catalog
 
@@ -270,6 +312,7 @@ class Backend(QObject):
         self.settingsChanged.emit()
         self._floor.changed.emit()
         self._floor.orderChanged.emit()
+        self._pay.changed.emit()  # payment modes
 
     def _add(self, item: dict) -> None:
         if self.hospitality and not self._floor.order:
@@ -327,17 +370,31 @@ class Backend(QObject):
 
     def eventFilter(self, obj, event):
         # The application delivers a key to several objects; handle it once, at the window.
-        if self._scan_on and event.type() == QEvent.KeyPress and obj.isWindowType():
+        if event.type() == QEvent.KeyPress and obj.isWindowType():
             now = time.monotonic()
-            if event.key() in (Qt.Key_Return, Qt.Key_Enter):
-                code = self._burst.enter(now)
-                if code:
-                    self.scanned.emit(code)
-                    self.addCode(code)
-                    return True
-            else:
+            if event.key() not in (Qt.Key_Return, Qt.Key_Enter):
                 self._burst.feed(event.text(), now)
+            elif code := self._burst.enter(now):
+                if self._scan_on:
+                    self._scan(code)
+                    return True
+                if self._pay.active:
+                    # A barcode must never be taken as an amount of money.
+                    self._pay.ignore_scan()
+                    return True
         return False
+
+    @Slot(str)
+    def _scan(self, code: str) -> None:
+        if self._scan_on:
+            self.scanned.emit(code)
+            self.addCode(code)
+
+    @Property("QStringList", notify=settingsChanged)
+    def scannerPorts(self):
+        now = self.settings.scanner_port
+        found = SerialScanner.ports()
+        return found if not now or now in found else [now, *found]
 
     # Settings
 
@@ -354,12 +411,35 @@ class Backend(QObject):
                 for t in self._profile["taxes"]
             ],
             "kitchenKind": s.kitchen_kind, "kitchenTarget": s.kitchen_target, "kitchenWidth": s.kitchen_width,
+            "receiptKind": s.receipt_kind, "receiptTarget": s.receipt_target, "receiptWidth": s.receipt_width,
+            "receiptAuto": s.receipt_auto, "receiptFooter": s.receipt_footer, "drawer": s.drawer,
+            "terminal": s.terminal, "scannerPort": s.scanner_port, "submitInvoices": s.submit_invoices,
+            "customerScreen": s.customer_screen, "demo": self.demo,
             "fromERPNext": "downloaded_at" in self._profile,
         }
 
-    @Property(bool, notify=settingsChanged)
+    @Property(bool, notify=darkChanged)
     def dark(self):
-        return self.settings.dark
+        if self._appearance == "system":
+            return self._hints.colorScheme() == Qt.ColorScheme.Dark
+        return self._appearance == "dark"
+
+    @Property(str, notify=darkChanged)
+    def appearance(self):
+        return self._appearance
+
+    @Slot(str)
+    def setAppearance(self, name: str) -> None:
+        """light, dark or system. For the whole computer, so it holds before a register is chosen."""
+        if name in SCHEMES:
+            self._appearance = name
+            self.db.set_meta("appearance", name)
+            self._hints.setColorScheme(SCHEMES[name])  # title bar and file dialogs follow
+            self.darkChanged.emit()
+
+    @Slot()
+    def _scheme_changed(self) -> None:
+        self.darkChanged.emit()
 
     def save_settings(self) -> None:
         self.settings.save(self.db.conn)
@@ -367,14 +447,29 @@ class Backend(QObject):
 
     @Slot()
     def toggleDark(self) -> None:
-        self.settings.dark = not self.settings.dark
-        self.save_settings()
+        self.setAppearance("light" if self.dark else "dark")
 
-    @Slot(str)
     def setCashier(self, name: str) -> None:
         self.settings.cashier = name.strip()
         self._signed_in = True
         self.save_settings()
+        self._pay.resume()
+
+    @Slot(str, result=bool)
+    def needsPin(self, name: str) -> bool:
+        return self.records.has_pin(name)
+
+    @Slot(str, str, result=str)
+    def signIn(self, name: str, pin: str) -> str:
+        """Returns what's wrong, or nothing if this cashier is now selling."""
+        if not self.records.pin_matches(name, pin):
+            return "That PIN isn't right."
+        self.setCashier(name)
+        return ""
+
+    def cashier_id(self) -> int | None:
+        row = self.db.conn.execute("SELECT id FROM cashiers WHERE name = ?", (self.settings.cashier,)).fetchone()
+        return row["id"] if row else None
 
     @Property("QStringList", notify=settingsChanged)
     def cashiers(self):
@@ -397,7 +492,11 @@ class Backend(QObject):
 
     def _sale_open(self) -> str:
         """Why prices, taxes or the industry can't change right now, if they can't."""
-        count = self._floor.store.count_open()
+        store = self._floor.store
+        for r in Settings.registers(self.db.conn):
+            if store.unfinished_retail(r.id):
+                return f"Finish the sale that was interrupted on {r.register_name} first."
+        count = store.count_open()
         if count:
             return f"Close the {count} open order{'s' if count > 1 else ''} first."
         return "Finish or clear the current sale first." if self.cart.lines else ""
@@ -459,11 +558,51 @@ class Backend(QObject):
         self.save_settings()
         return ""
 
+    @Property("QVariantList", notify=printersChanged)
+    def printers(self):
+        return self._printers
+
+    @Property(bool, notify=printersChanged)
+    def findingPrinters(self):
+        return self._finding
+
+    @Slot()
+    def findPrinters(self) -> None:
+        if not self._finding:
+            self._finding = True
+            self.printersChanged.emit()
+            self.start_job(QThreadPool.globalInstance(), lambda _: find_printers(), self._found, self._not_found)
+
+    @Slot(object)
+    def _found(self, printers: list[dict]) -> None:
+        self._printers, self._finding = printers, False
+        self.printersChanged.emit()
+
+    @Slot(str)
+    def _not_found(self, text: str) -> None:
+        self._found([])
+        self.message.emit("bad", f"Couldn't list the printers. {text}")
+
     @Slot(str, str, int)
     def setKitchen(self, kind: str, target: str, width: int) -> None:
         s = self.settings
-        s.kitchen_kind, s.kitchen_target, s.kitchen_width = kind, target.strip(), width
+        s.kitchen_kind, s.kitchen_target, s.kitchen_width = kind, target.strip(), _paper(kind, width)
         self.save_settings()
+
+    @Slot(str, str, int)
+    def setReceipt(self, kind: str, target: str, width: int) -> None:
+        s = self.settings
+        s.receipt_kind, s.receipt_target, s.receipt_width = kind, target.strip(), _paper(kind, width)
+        self.save_settings()
+
+    @Slot(str, "QVariant")
+    def setOption(self, name: str, value) -> None:
+        if name not in OPTIONS or (name == "terminal" and value and not (self.demo and value in DRIVERS)):
+            return
+        setattr(self.settings, name, type(getattr(self.settings, name))(value))
+        self.save_settings()
+        if name == "scanner_port":
+            self._scanner.open(self.settings.scanner_port)
 
     @Property("QVariantList", notify=settingsChanged)
     def registers(self):
@@ -478,6 +617,7 @@ class Backend(QObject):
     def _use(self, settings: Settings) -> None:
         """Work as this register. The cashier is chosen next, every time."""
         self.settings, self._signed_in, self._profiles = settings, False, []
+        self._scanner.open(settings.scanner_port)
         # Before cashiers were records, the name was only a setting.
         if settings.cashier and not self.records.rows("cashiers"):
             self.records.save("cashiers", None, {"name": settings.cashier})
@@ -580,12 +720,14 @@ class Backend(QObject):
     def _job_failed(self, text: str) -> None:
         self._set_busy("")
         self.message.emit("bad", text)
+        if self._on_failure:
+            self._on_failure()
 
-    def _start(self, text: str, work, done) -> None:
+    def _start(self, text: str, work, done, failed=None) -> None:
         if self._busy:
             return
         self._set_busy(text)
-        self._on_success = done
+        self._on_success, self._on_failure = done, failed
         self.start_job(QThreadPool.globalInstance(), work, self._job_done, self._job_failed, self._set_busy)
 
     @Slot(str, str, str)

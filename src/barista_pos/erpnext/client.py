@@ -18,6 +18,10 @@ class PermissionDenied(ERPNextError):
     pass
 
 
+class Unanswered(ERPNextError):
+    """The request may or may not have been carried out."""
+
+
 class ERPNextClient:
     def __init__(self, site_url: str, api_key: str, api_secret: str, transport=None):
         site_url = site_url.strip().rstrip("/")
@@ -41,7 +45,11 @@ class ERPNextClient:
 
     def call(self, method: str, **params):
         params = {k: v if isinstance(v, str) else json.dumps(v) for k, v in params.items()}
-        return self._request(f"/api/method/{method}", params).get("message")
+        return self._request("GET", method, params=params).get("message")
+
+    def post(self, method: str, **body):
+        """Make a change. Raises Unanswered if ERPNext may have made it without telling us."""
+        return self._request("POST", method, json=body, timeout=httpx.Timeout(150, connect=10)).get("message")
 
     def get_doc(self, doctype: str, name: str) -> dict:
         return self.call("frappe.client.get", doctype=doctype, name=name)
@@ -69,18 +77,22 @@ class ERPNextClient:
         response.raise_for_status()
         return response.content
 
-    def _request(self, path: str, params: dict) -> dict:
+    def _request(self, verb: str, method: str, **kwargs) -> dict:
         try:
-            response = self._http.get(self.site_url + path, params=params)
-        except httpx.TimeoutException:
-            raise ERPNextError("ERPNext took too long to answer. Try again.") from None
-        except httpx.HTTPError as e:
+            response = self._http.request(verb, f"{self.site_url}/api/method/{method}", **kwargs)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
             raise ERPNextError(f"Can't reach {self.site_url}: {e}") from None
+        except httpx.TimeoutException:
+            raise Unanswered("ERPNext took too long to answer.") from None
+        except httpx.HTTPError as e:
+            raise Unanswered(f"The connection to {self.site_url} broke off: {e}") from None
+        if response.status_code in (502, 503, 504):
+            raise Unanswered(f"ERPNext didn't answer (error {response.status_code}).")
         if response.is_success:
             try:
                 return response.json()
             except ValueError:
-                raise ERPNextError("That address answered, but not as an ERPNext site.") from None
+                raise Unanswered("That address answered, but not as an ERPNext site.") from None
         if response.is_redirect:
             raise ERPNextError(f"The site redirects to {response.headers.get('location')}. Use that address.")
         detail = _server_message(response)

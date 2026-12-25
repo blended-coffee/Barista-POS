@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 from PySide6.QtGui import QImageReader
 
-from ..core.records import KINDS, RecordError
+from ..core.records import KINDS, MODE_TYPES, RecordError
 from ..erpnext.pull import image_path
 
 
@@ -53,6 +53,8 @@ class DataEditor(QObject):
 
     @Slot(str, result="QVariantList")
     def choices(self, key: str):
+        if key == "type":
+            return [{"id": k, "name": name, "note": ""} for k, name in MODE_TYPES.items()]
         kind = {"item_group": "groups", "area_id": "areas"}[key]
         # Items hold their group by name; tables hold their area by id.
         return [

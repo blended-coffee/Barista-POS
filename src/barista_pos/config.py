@@ -50,7 +50,7 @@ class Settings:
     created_at: str = ""
     id: int | None = None  # set once the register is created
     cashier: str = ""
-    dark: bool = False
+    dark: bool = False  # from before light or dark was chosen for the whole computer
     industry: str = "retail"  # or "hospitality"
     last_server: int = 0
     # Used until a POS Profile is downloaded, so the app works without ERPNext.
@@ -59,7 +59,17 @@ class Settings:
     shop_taxes: list[dict] = field(default_factory=list)  # name, rate, inclusive; none unless added
     kitchen_kind: str = ""  # "", "network", "system" or "device"
     kitchen_target: str = ""
-    kitchen_width: int = 42  # characters per line: 42 on 80 mm paper, 32 on 58 mm
+    kitchen_width: int = 42  # characters per line: 42 on 80 mm paper, 32 on 58 mm; 0 for an office printer
+    receipt_kind: str = ""
+    receipt_target: str = ""
+    receipt_width: int = 42
+    receipt_auto: bool = True  # print after every sale
+    receipt_footer: str = "Thank you!"
+    drawer: bool = False  # a cash drawer is plugged into the receipt printer
+    terminal: str = ""  # only "simulator", and only in the demo
+    scanner_port: str = ""  # empty for a scanner that types like a keyboard
+    submit_invoices: bool = False
+    customer_screen: str = ""  # a screen's name, or "window"
 
     @property
     def registered(self) -> bool:

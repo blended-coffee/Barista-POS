@@ -35,6 +35,7 @@ AbstractButton {
                 fillMode: Image.PreserveAspectCrop
                 sourceSize.width: 480
                 clip: true
+                opacity: Theme.picture
             }
             Rectangle {
                 anchors.fill: parent

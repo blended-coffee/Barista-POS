@@ -57,14 +57,14 @@ def test_upgrade_from_first_version(tmp_path):
         db = Database(path)
         assert db.item_by_barcode("MUG")["rate"] == D(5) and db.profile() == {"name": "Main"}
         assert Records(db.conn).get("items", "MUG")["locked"]
-        assert [r["mode"] for r in db.conn.execute("SELECT mode FROM payment_modes")] == ["GCash"]
+        assert [r["mode"] for r in db.conn.execute("SELECT name AS mode FROM modes")] == ["GCash"]
         db.close()
 
 
 def test_standalone_shop(db, rec):
     add_item(rec, barcode="777")
     assert db.item_by_barcode("777")["rate"] == D(180) and db.groups() == ["Drinks"]
-    assert [r["mode"] for r in db.conn.execute("SELECT mode FROM payment_modes ORDER BY position")] == ["Cash", "Card"]
+    assert [r["mode"] for r in db.payment_modes()] == ["Cash", "Card", "Mobile payment", "Gift certificate"]
     rules = rules_from_profile(Settings(
         shop_taxes=[{"name": "VAT", "rate": "12", "inclusive": False}, {"name": "Local", "rate": "1", "inclusive": False}]
     ).shop_profile())
@@ -252,3 +252,35 @@ def test_register_checks():
     for name, code in (("", "REG1"), ("x" * 61, "REG1"), ("A", ""), ("A", "R"), ("A", "REG 1"), ("A", "RÉG1")):
         with pytest.raises(ValueError):
             check_register(name, code)
+
+
+def test_find_printers(tmp_path):
+    from barista_pos.hardware.find_printers import _queues, _usb_devices
+
+    out = {
+        "-e": "Front_POS\nOffice\nShared\n",
+        "-v": "device for Front_POS: usb://EPSON/TM-T82\ndevice for Office: ipp://10.0.0.9/ipp\n",
+        "-p": "printer Front_POS is idle.  enabled since today\nprinter Office disabled since today -\n",
+    }
+    assert [(p["target"], p["name"], p["note"]) for p in _queues(out.get)] == [
+        ("Front_POS", "Front POS", "USB"), ("Office", "Office", "Paused"), ("Shared", "Shared", ""),
+    ]
+    assert _queues(lambda option: "") == []
+    dev, info = tmp_path / "dev", tmp_path / "sys"
+    dev.mkdir(), (dev / "lp0").touch(), (dev / "lp1").touch()
+    (info / "lp0" / "device").mkdir(parents=True)
+    (info / "lp0" / "device" / "ieee1284_id").write_text("MFG:EPSON;CMD:ESC/POS;MDL:TM-T20;CLS:PRINTER;")
+    found = _usb_devices(dev, info)
+    assert [(p["kind"], p["name"], p["note"]) for p in found] == [
+        ("device", "EPSON TM-T20", "USB"), ("device", "USB printer lp1", "USB"),
+    ]
+    assert found[0]["target"] == str(dev / "lp0")
+
+
+def test_receipt_printers_are_recognised():
+    from barista_pos.hardware.find_printers import looks_like_receipt_printer as receipt_printer
+
+    for name in ("EPSON TM-T82 Receipt", "EPSON_TM_T20III", "POS-80", "XP-80C", "Xprinter XP-58", "Star TSP143", "BIXOLON SRP-350", "Thermal"):
+        assert receipt_printer(name), name
+    for name in ("HP Smart Tank 580-590 series", "EPSON L3210 Series", "Canon G3010", "Brother HL-L2350DW", "Microsoft Print to PDF", "Post room"):
+        assert not receipt_printer(name), name

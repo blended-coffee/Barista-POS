@@ -1,9 +1,14 @@
-"""Data the user keeps by hand: items, groups, cashiers, servers, areas and tables."""
+"""Data the user keeps by hand: items, groups, payment modes, cashiers, servers, areas and tables."""
 
+import hashlib
+import hmac
+import os
 import sqlite3
 from decimal import Decimal, InvalidOperation
 
 LIST_LIMIT = 300
+MODE_TYPES = {"Cash": "Cash", "Bank": "Card", "General": "E-wallet or transfer", "Gift": "Gift certificate"}
+PIN_SET = "****"  # stands for a PIN that is set, which is never shown
 
 
 class RecordError(Exception):
@@ -31,9 +36,13 @@ KINDS = {
         "label": "Groups", "one": "group", "table": "item_groups", "hospitality": False,
         "fields": [_f("name", "Name")],
     },
+    "modes": {
+        "label": "Payments", "one": "payment mode", "table": "modes", "hospitality": False,
+        "fields": [_f("name", "Name"), _f("type", "Works like", "choice", initial="General")],
+    },
     "cashiers": {
         "label": "Cashiers", "one": "cashier", "table": "cashiers", "hospitality": False,
-        "fields": [_f("name", "Name")],
+        "fields": [_f("name", "Name"), _f("pin", "PIN, 4 to 8 digits", "pin", required=False)],
     },
     "servers": {
         "label": "Servers", "one": "server", "table": "servers", "hospitality": True,
@@ -50,6 +59,10 @@ KINDS = {
         ],
     },
 }
+
+
+def _hash(pin: str, salt: bytes) -> str:
+    return salt.hex() + ":" + hashlib.pbkdf2_hmac("sha256", pin.encode(), salt, 200_000).hex()
 
 
 def clean(kind: str, values: dict) -> dict:
@@ -74,6 +87,10 @@ def clean(kind: str, values: dict) -> dict:
             if not (text.isascii() and text.isdigit() and len(text) <= 4):
                 raise RecordError(f"Enter {f['label'].lower()} as a whole number.")
             text = int(text)
+        elif f["kind"] == "pin" and text != PIN_SET:
+            if not (text.isascii() and text.isdigit() and 4 <= len(text) <= 8):
+                raise RecordError("Clear the PIN, then enter 4 to 8 digits.")
+            text = _hash(text, os.urandom(16))
         elif len(text) > 140:
             raise RecordError(f"The {f['label'].lower()} is too long.")
         out[f["key"]] = text
@@ -96,6 +113,15 @@ class Records:
             for r in self.conn.execute(f"SELECT id, name FROM {table} WHERE active = 1 ORDER BY {order}")
         ]
 
+    def has_pin(self, cashier: str) -> bool:
+        return bool(self._one("SELECT 1 FROM cashiers WHERE name = ? AND pin <> ''", cashier))
+
+    def pin_matches(self, cashier: str, pin: str) -> bool:
+        row = self._one("SELECT pin FROM cashiers WHERE name = ?", cashier)
+        if not row or not row["pin"]:
+            return True
+        return hmac.compare_digest(row["pin"], _hash(pin, bytes.fromhex(row["pin"].split(":")[0])))
+
     def rows(self, kind: str, text: str = "") -> list[dict]:
         like = "%" + text.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         if kind == "items":
@@ -111,34 +137,48 @@ class Records:
                 "ORDER BY t.active DESC, a.position, a.name, t.name COLLATE NOCASE"
             )
         else:
-            extra = ", source" if kind == "groups" else ""
+            extra = {"groups": ", source", "modes": ", source, type AS note"}.get(kind, "")
             sql = (
                 f"SELECT id, name, active{extra} FROM {KINDS[kind]['table']} WHERE name LIKE :t ESCAPE '\\' "
                 f"ORDER BY active DESC{', position' if kind == 'areas' else ''}, name COLLATE NOCASE"
             )
         found = self.conn.execute(f"{sql} LIMIT {LIST_LIMIT}", {"t": like})
-        return [{"note": "", "rate": None, "source": "", **dict(r)} for r in found]
+        rows = [{"note": "", "rate": None, "source": "", **dict(r)} for r in found]
+        if kind == "modes":
+            for r in rows:
+                r["note"] = MODE_TYPES[r["note"]]
+        return rows
 
     def get(self, kind: str, record_id) -> dict:
         key = "item_code" if kind == "items" else "id"
         row = self._one(f"SELECT * FROM {KINDS[kind]['table']} WHERE {key} = ?", record_id)
         if not row:
             raise RecordError("That record no longer exists.")
-        out = {**dict(row), "locked": dict(row).get("source") == "erpnext"}
+        # What a payment mode works like is decided here, even for ERPNext's.
+        out = {**dict(row), "locked": kind != "modes" and dict(row).get("source") == "erpnext"}
         if kind == "items":
             barcode = self._one("SELECT barcode FROM barcodes WHERE item_code = ? ORDER BY source DESC", record_id)
             out["barcode"] = barcode["barcode"] if barcode else ""
+        if out.get("pin"):
+            out["pin"] = PIN_SET
         return out
 
     def save(self, kind: str, record_id, values: dict):
         """Add (record_id empty) or change a record. Returns its id."""
         spec = KINDS[kind]
+        keep_pin = kind == "cashiers" and values.get("pin", PIN_SET) == PIN_SET
         values = clean(kind, values)
+        if keep_pin:
+            del values["pin"]
         old = self.get(kind, record_id) if record_id else None
         if old and old["locked"]:
             raise RecordError(f"This {spec['one']} comes from ERPNext. Change it there, then get items again.")
         if kind == "items":
             return self._save_item(old, values)
+        if kind == "modes" and values["type"] not in MODE_TYPES:
+            raise RecordError("Choose what it works like.")
+        if kind == "modes" and old and old["source"] == "erpnext" and values["name"] != old["name"]:
+            raise RecordError("This name comes from ERPNext, so it can't be changed here.")
         clash = self._one(
             f"SELECT active FROM {spec['table']} WHERE name = ? COLLATE NOCASE AND id IS NOT ?",
             values["name"], record_id or None,
@@ -210,6 +250,8 @@ class Records:
             )
 
     def _check_free(self, kind: str, record: dict) -> None:
+        if kind == "modes" and not self._one("SELECT 1 FROM modes WHERE active = 1 AND id <> ?", record["id"]):
+            raise RecordError("Keep at least one payment mode.")
         column = {"tables": "table_id", "servers": "server_id"}.get(kind)
         if column and self._one(f"SELECT 1 FROM orders WHERE status = 'open' AND {column} = ?", record["id"]):
             raise RecordError(f"{record['name']} has an open order. Close it first.")
@@ -225,6 +267,13 @@ class Records:
         used = RecordError(f"{record['name']} has been used, so it can't be deleted. Deactivate it instead.")
         if kind == "items" and self._one("SELECT 1 FROM order_lines WHERE item_code = ?", record_id):
             raise used
+        if kind == "modes":
+            if record["source"] == "erpnext":
+                raise RecordError("This comes from ERPNext. Deactivate it instead.")
+            if self._one("SELECT 1 FROM payments WHERE mode = ?", record["name"]):
+                raise used
+            if record["active"]:
+                self._check_free(kind, record)
         if kind == "groups" and self._one("SELECT 1 FROM items WHERE item_group = ?", record["name"]):
             raise RecordError("Move this group's items to another group first.")
         try:

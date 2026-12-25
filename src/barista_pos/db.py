@@ -1,6 +1,7 @@
 """Local SQLite store. Money is kept as text so it never becomes a float."""
 
 import json
+import re
 import sqlite3
 from decimal import Decimal
 from pathlib import Path
@@ -75,6 +76,46 @@ CREATE TABLE registers (
 );
 ALTER TABLE orders ADD COLUMN register_id INTEGER REFERENCES registers (id);
 """,
+    """
+ALTER TABLE cashiers ADD COLUMN pin TEXT NOT NULL DEFAULT '';
+ALTER TABLE registers ADD COLUMN last_receipt INTEGER NOT NULL DEFAULT 0;
+-- `sale` is the finished sale as JSON: names, prices and taxes as they were at the time.
+ALTER TABLE orders ADD COLUMN sale TEXT;
+ALTER TABLE orders ADD COLUMN total TEXT;
+ALTER TABLE orders ADD COLUMN erpnext_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE orders ADD COLUMN send_note TEXT NOT NULL DEFAULT '';
+ALTER TABLE orders ADD COLUMN send_started_at TEXT;
+CREATE INDEX orders_closed ON orders (status, closed_at);
+CREATE TABLE payments (
+    id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders (id),
+    mode TEXT NOT NULL, type TEXT NOT NULL, amount TEXT NOT NULL, tendered TEXT NOT NULL,
+    reference TEXT NOT NULL DEFAULT '', taken_at TEXT NOT NULL,
+    -- pending: the terminal is being asked. unknown: it never answered.
+    status TEXT NOT NULL CHECK (status IN ('taken', 'pending', 'unknown'))
+);
+CREATE INDEX payments_order ON payments (order_id);
+""",
+    """
+-- Payment modes become records the user can edit. type is ERPNext's (Cash, Bank, General) or Gift.
+CREATE TABLE modes (
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, type TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'local', active INTEGER NOT NULL DEFAULT 1,
+    is_default INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL DEFAULT 100
+);
+INSERT OR IGNORE INTO modes (name, type, source, is_default, position)
+    SELECT mode, CASE WHEN type IN ('Cash', 'Bank') THEN type ELSE 'General' END,
+        CASE WHEN EXISTS (SELECT 1 FROM meta WHERE key = 'profile' AND value <> 'null') THEN 'erpnext' ELSE 'local' END,
+        is_default, position FROM payment_modes ORDER BY position;
+DROP TABLE payment_modes;
+INSERT OR IGNORE INTO modes (name, type, position) SELECT v.column1, v.column2, v.column3
+    FROM (VALUES ('GCash', 'General', 2), ('Gift certificate', 'Gift', 3)) v
+    WHERE NOT EXISTS (SELECT 1 FROM modes WHERE source = 'erpnext');
+CREATE INDEX payments_reference ON payments (reference) WHERE type = 'Gift';
+""",
+    """
+-- Only the one added above: a mode from ERPNext has to keep the name it has there.
+UPDATE OR IGNORE modes SET name = 'Mobile payment' WHERE name = 'GCash' AND type = 'General' AND source = 'local';
+""",
 ]
 
 ITEM_COLUMNS = "item_code, name, item_group, uom, rate, image, tax_rates, tracked"
@@ -129,7 +170,6 @@ class Database:
             )
             # Hand-added items may sit in a group ERPNext no longer returns.
             self.conn.execute("INSERT OR IGNORE INTO item_groups (name) SELECT DISTINCT item_group FROM items")
-            self.conn.execute("DELETE FROM payment_modes")
             self.conn.executemany(
                 f"INSERT INTO items ({ITEM_COLUMNS}) VALUES "
                 "(:item_code, :name, :item_group, :uom, :rate, :image, :tax_rates, :tracked)",
@@ -148,18 +188,45 @@ class Database:
                 "VALUES (:barcode, :item_code, :uom, :rate)",
                 [{**b, "rate": _text(b["rate"])} for b in catalog["barcodes"]],
             )
-            self.conn.executemany(
-                "INSERT INTO payment_modes VALUES (:mode, :type, :is_default, :position)",
-                [{**m, "position": i} for i, m in enumerate(catalog["payment_modes"])],
-            )
+            if catalog["payment_modes"]:
+                self._replace_modes(catalog["payment_modes"])
             self._set_meta("profile", catalog["profile"])
+
+    def _replace_modes(self, modes: list[dict]) -> None:
+        """Offer the POS Profile's modes. The others stay as records, switched off."""
+        self.conn.execute("UPDATE modes SET active = 0, is_default = 0")
+        for position, m in enumerate(modes):
+            old = self.conn.execute("SELECT type FROM modes WHERE name = ?", (m["mode"],)).fetchone()
+            kind = m["type"] if m["type"] in ("Cash", "Bank") else "General"
+            if old and "Cash" not in (kind, old["type"]):
+                kind = old["type"]  # ERPNext has no gift certificate type, so what was chosen here stands
+            elif not old and kind != "Cash" and re.search(r"\bgift\b|\bGC\b", m["mode"], re.I):
+                kind = "Gift"
+            self.conn.execute(
+                "INSERT INTO modes (name, type, source, is_default, position) VALUES (?, ?, 'erpnext', ?, ?) "
+                "ON CONFLICT (name) DO UPDATE SET name = excluded.name, type = excluded.type, source = 'erpnext', "
+                "active = 1, is_default = excluded.is_default, position = excluded.position",
+                (m["mode"], kind, m["is_default"], position),
+            )
 
     def _set_meta(self, key: str, value) -> None:
         self.conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, json.dumps(value, default=str)))
 
-    def profile(self) -> dict | None:
-        row = self.conn.execute("SELECT value FROM meta WHERE key = 'profile'").fetchone()
+    def meta(self, key: str):
+        row = self.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
         return json.loads(row["value"]) if row else None
+
+    def set_meta(self, key: str, value) -> None:
+        with self.conn:
+            self._set_meta(key, value)
+
+    def profile(self) -> dict | None:
+        return self.meta("profile")
+
+    def payment_modes(self) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(
+            "SELECT name AS mode, type, is_default, source FROM modes WHERE active = 1 ORDER BY position, name COLLATE NOCASE"
+        )]
 
     def groups(self) -> list[str]:
         rows = self.conn.execute(f"SELECT DISTINCT item_group FROM items WHERE {SELLABLE} ORDER BY item_group COLLATE NOCASE")

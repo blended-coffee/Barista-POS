@@ -7,6 +7,7 @@ Dialog {
     id: dialog
     property string question
     property string yes: "Yes"
+    property string no: "Keep"
     property var action: null
     function ask(text, label, then) { question = text; yes = label; action = then; open() }
     contentItem: ColumnLayout {
@@ -15,7 +16,7 @@ Dialog {
         RowLayout {
             Layout.fillWidth: true
             spacing: 10
-            PosButton { Layout.fillWidth: true; Layout.preferredWidth: 1; text: "Keep"; onClicked: dialog.close() }
+            PosButton { Layout.fillWidth: true; Layout.preferredWidth: 1; text: dialog.no; onClicked: dialog.close() }
             PosButton { Layout.fillWidth: true; Layout.preferredWidth: 1; primary: true; text: dialog.yes; onClicked: { dialog.close(); dialog.action() } }
         }
     }

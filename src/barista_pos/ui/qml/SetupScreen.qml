@@ -9,6 +9,7 @@ Flickable {
     signal openData(string kind)
     readonly property bool hospitality: backend.setup.industry === "hospitality"
     contentHeight: cards.height + 40
+    onVisibleChanged: if (visible) backend.findPrinters()
     clip: true
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
@@ -27,6 +28,24 @@ Flickable {
             width: parent.width - 56
             spacing: 8
             Label { text: parent.parent.heading; font.pixelSize: Theme.title; font.weight: Font.DemiBold }
+        }
+    }
+
+    component Toggle: AbstractButton {
+        id: toggle
+        checkable: true
+        Layout.fillWidth: true
+        implicitHeight: Theme.control
+        focusPolicy: Qt.TabFocus
+        contentItem: RowLayout {
+            spacing: 12
+            Label { text: toggle.text; Layout.fillWidth: true }
+            Rectangle {
+                implicitWidth: 46; implicitHeight: 28; radius: 14
+                color: toggle.checked ? Theme.accent : Theme.pressed
+                border.width: toggle.visualFocus ? 2 : 0; border.color: Theme.ink
+                Rectangle { width: 22; height: 22; radius: 11; y: 3; x: toggle.checked ? 21 : 3; color: toggle.checked ? Theme.accentInk : Theme.surface; Behavior on x { NumberAnimation { duration: Theme.quick } } }
+            }
         }
     }
 
@@ -52,7 +71,7 @@ Flickable {
             }
             Label {
                 Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.small
-                text: "Created " + backend.setup.createdAt + ". Everything on this page belongs to this register and is saved on this computer."
+                text: "Created " + backend.setup.createdAt + ". Except for Appearance, everything on this page belongs to this register. It is saved on this computer."
             }
             Label { id: registerProblem; visible: text !== ""; color: Theme.bad; Layout.fillWidth: true; wrapMode: Text.Wrap }
             PosButton {
@@ -61,6 +80,24 @@ Flickable {
                 enabled: registerName.text !== backend.setup.registerName || registerCode.text !== backend.setup.register
                 onClicked: registerProblem.text = backend.setRegister(registerName.text, registerCode.text)
             }
+        }
+
+        Card {
+            heading: "Appearance"
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                Repeater {
+                    model: [["system", "Same as computer"], ["light", "Light"], ["dark", "Dark"]]
+                    Chip {
+                        required property var modelData
+                        text: modelData[1]; rest: Theme.raised
+                        current: backend.appearance === modelData[0]
+                        onClicked: backend.setAppearance(modelData[0])
+                    }
+                }
+            }
+            Label { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.small; text: "Used by every register on this computer." }
         }
 
         Card {
@@ -77,40 +114,95 @@ Flickable {
         }
 
         Card {
-            heading: "Kitchen printer"
-            visible: page.hospitality
+            id: second
+            heading: "Customer screen"
+            readonly property string chosen: backend.setup.customerScreen
+            readonly property var others: Qt.application.screens.filter(s => s.virtualX !== Screen.virtualX || s.virtualY !== Screen.virtualY)
+            readonly property bool missing: chosen !== "" && chosen !== "window" && !others.some(s => s.name === chosen)
+            Label { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; text: "Shows customers their items, the total and their change." }
             Flow {
                 Layout.fillWidth: true
                 spacing: 8
+                Chip { text: "Off"; rest: Theme.raised; current: second.chosen === ""; onClicked: backend.setOption("customer_screen", "") }
                 Repeater {
-                    model: [["", "None"], ["network", "Network"], ["system", "Installed printer"], ["device", "Linux USB"]]
+                    model: second.others
                     Chip {
                         required property var modelData
-                        text: modelData[1]; rest: Theme.raised
-                        current: backend.setup.kitchenKind === modelData[0]
-                        onClicked: backend.setKitchen(modelData[0], target.text, backend.setup.kitchenWidth)
+                        text: modelData.name + ", " + modelData.width + " × " + modelData.height; rest: Theme.raised
+                        current: second.chosen === modelData.name
+                        onClicked: backend.setOption("customer_screen", modelData.name)
+                    }
+                }
+                Chip { text: "In a window"; rest: Theme.raised; current: second.chosen === "window"; onClicked: backend.setOption("customer_screen", "window") }
+            }
+            Label {
+                visible: second.missing || second.others.length === 0
+                Layout.fillWidth: true; wrapMode: Text.Wrap; font.pixelSize: Theme.small
+                color: second.missing ? Theme.bad : Theme.muted
+                text: second.missing ? second.chosen + " isn't connected, or the register is on it. The customer screen opens when it is available."
+                    : "No second screen is connected. Connect one and set the computer to extend its display, not mirror it."
+            }
+        }
+
+        Card {
+            heading: "Receipt printer and cash drawer"
+            PrinterFields {
+                id: receiptPrinter
+                Layout.fillWidth: true
+                kind: backend.setup.receiptKind; target: backend.setup.receiptTarget; paper: backend.setup.receiptWidth
+                onChanged: (kind, target, paper) => backend.setReceipt(kind, target, paper)
+                onTest: backend.sales.testReceipt()
+            }
+            Toggle { visible: receiptPrinter.on; text: "Print a receipt after every sale"; checked: backend.setup.receiptAuto; onToggled: backend.setOption("receipt_auto", checked) }
+            Toggle { visible: receiptPrinter.on && !receiptPrinter.office; text: "A cash drawer is plugged into this printer"; checked: backend.setup.drawer; onToggled: backend.setOption("drawer", checked) }
+            PosButton { visible: receiptPrinter.on && !receiptPrinter.office && backend.setup.drawer; text: "Open drawer"; onClicked: backend.sales.openDrawer() }
+            Caption { visible: receiptPrinter.on; text: "Last line of the receipt" }
+            Field { visible: receiptPrinter.on; Layout.fillWidth: true; maximumLength: 200; text: backend.setup.receiptFooter; onEditingFinished: backend.setOption("receipt_footer", text) }
+        }
+
+        Card {
+            heading: "Kitchen printer"
+            visible: page.hospitality
+            PrinterFields {
+                Layout.fillWidth: true
+                kind: backend.setup.kitchenKind; target: backend.setup.kitchenTarget; paper: backend.setup.kitchenWidth
+                onChanged: (kind, target, paper) => backend.setKitchen(kind, target, paper)
+                onTest: backend.floor.testKitchen()
+            }
+        }
+
+        Card {
+            heading: "Barcode scanner"
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                Chip { text: "Types like a keyboard"; rest: Theme.raised; current: backend.setup.scannerPort === ""; onClicked: backend.setOption("scanner_port", "") }
+                Repeater {
+                    model: page.visible ? backend.scannerPorts : []
+                    Chip {
+                        required property string modelData
+                        text: modelData; rest: Theme.raised
+                        current: backend.setup.scannerPort === modelData
+                        onClicked: backend.setOption("scanner_port", modelData)
                     }
                 }
             }
-            Caption {
-                visible: target.visible
-                text: ({ network: "Printer address", system: "Printer name, as shown by the operating system", device: "Device" })[backend.setup.kitchenKind] || ""
-            }
-            Field {
-                id: target
-                visible: backend.setup.kitchenKind !== ""
+            Label { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; text: "Most USB scanners type like a keyboard and need no setup. Choose a port only for a serial scanner." }
+        }
+
+        Card {
+            heading: "Payment terminal"
+            Flow {
+                visible: backend.setup.demo
                 Layout.fillWidth: true
-                text: backend.setup.kitchenTarget
-                placeholderText: ({ network: "192.168.1.50", system: "Kitchen", device: "/dev/usb/lp0" })[backend.setup.kitchenKind] || ""
-                onEditingFinished: backend.setKitchen(backend.setup.kitchenKind, text, backend.setup.kitchenWidth)
-            }
-            RowLayout {
-                visible: target.visible
                 spacing: 8
-                Chip { text: "80 mm paper"; rest: Theme.raised; current: backend.setup.kitchenWidth === 42; onClicked: backend.setKitchen(backend.setup.kitchenKind, target.text, 42) }
-                Chip { text: "58 mm paper"; rest: Theme.raised; current: backend.setup.kitchenWidth === 32; onClicked: backend.setKitchen(backend.setup.kitchenKind, target.text, 32) }
-                Item { Layout.fillWidth: true }
-                PosButton { text: "Print test"; enabled: target.text !== ""; onClicked: { backend.setKitchen(backend.setup.kitchenKind, target.text, backend.setup.kitchenWidth); backend.floor.testKitchen() } }
+                Chip { text: "Separate terminal"; rest: Theme.raised; current: backend.setup.terminal === ""; onClicked: backend.setOption("terminal", "") }
+                Chip { text: "Pretend terminal (demo)"; rest: Theme.raised; current: backend.setup.terminal === "simulator"; onClicked: backend.setOption("terminal", "simulator") }
+            }
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
+                text: backend.setup.terminal ? "Approves every card after a moment. Amounts ending in .01 are declined, and .02 never answer."
+                    : "Charge the card on your terminal, then type its approval code when you take the payment."
             }
         }
 
@@ -227,6 +319,8 @@ Flickable {
                 PosButton { text: "Get items"; primary: true; enabled: backend.busy === "" && backend.setup.posProfile !== ""; onClicked: backend.getItems() }
                 Label { text: backend.busy || backend.catalogInfo; color: Theme.muted; Layout.fillWidth: true }
             }
+            Toggle { Layout.topMargin: 6; text: "Submit invoices when sending sales"; checked: backend.setup.submitInvoices; onToggled: backend.setOption("submit_invoices", checked) }
+            Label { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.small; text: "Off: they arrive as drafts for someone to check. On: those whose totals match are submitted." }
         }
     }
 }

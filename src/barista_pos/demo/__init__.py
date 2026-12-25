@@ -1,4 +1,4 @@
-"""Sample shop for `barista-pos --demo`. Uses its own temporary data; nothing reaches ERPNext."""
+"""Sample shop for `barista-pos --demo`. Its data is kept in its own folder; nothing reaches ERPNext."""
 
 import shutil
 from datetime import datetime, timedelta, timezone
@@ -71,10 +71,7 @@ def load(db, images: Path) -> None:
                 {"barcode": f"48000000{n:05d}", "item_code": i[0], "uom": "Nos", "rate": Decimal(i[3])}
                 for n, i in enumerate(ITEMS, 1)
             ],
-            "payment_modes": [
-                {"mode": "Cash", "type": "Cash", "is_default": 1},
-                {"mode": "Card", "type": "Bank", "is_default": 0},
-            ],
+            "payment_modes": [],  # keep the ones every new shop starts with
             "profile": None,  # currency and taxes come from the register's own setup
         }
     )

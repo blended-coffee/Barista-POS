@@ -155,10 +155,11 @@ RowLayout {
                             spacing: 6
                             Label { text: entry.modelData.label + (entry.modelData.required ? "" : " (optional)"); color: Theme.muted; font.pixelSize: Theme.small; Layout.topMargin: 6 }
                             Field {
-                                visible: ["text", "money", "number"].includes(entry.modelData.kind)
+                                visible: ["text", "money", "number", "pin"].includes(entry.modelData.kind)
                                 Layout.fillWidth: true
                                 enabled: entry.editable
                                 opacity: enabled ? 1 : 0.6
+                                echoMode: entry.modelData.kind === "pin" ? TextInput.Password : TextInput.Normal
                                 Component.onCompleted: { text = entry.value; if (entry.index === 0 && entry.editable) forceActiveFocus() }
                                 onTextEdited: entry.set(text)
                                 onAccepted: screen.save()

@@ -113,6 +113,7 @@ class Floor(QObject):
         self.b.cart.voided = [x for x in lines if not x.qty]
         self._show()
         self.opened.emit()
+        self.b.pay.resume()
 
     def _show(self) -> None:
         self.b.refresh_cart()
@@ -125,12 +126,9 @@ class Floor(QObject):
             self.b.message.emit("bad", "Add a server in Data first.")
             return
         last = self.b.settings.last_server
-        cashier = self.b.db.conn.execute(
-            "SELECT id FROM cashiers WHERE name = ?", (self.b.settings.cashier,)
-        ).fetchone()
         self._begin(
             Order(
-                order_type, table_id, last if last in servers else None, cashier["id"] if cashier else None,
+                order_type, table_id, last if last in servers else None, self.b.cashier_id(),
                 register_id=self.b.settings.id,
             )
         )
@@ -283,12 +281,19 @@ class Floor(QObject):
             self._print(self.order, changes)
         self.leave()
 
-    def _print(self, order: Order, changes: list[Change], title: str = "", cancelled: bool = False) -> None:
+    def print_paid(self, order: Order, changes: list[Change]) -> None:
+        """Tell the kitchen about items that were paid for before being sent."""
+        if self.b.settings.kitchen_kind:
+            self._print(order, changes, paid=True)
+        else:
+            self.store.mark_sent(order.id, changes)
+
+    def _print(self, order: Order, changes: list[Change], title: str = "", cancelled: bool = False, paid: bool = False) -> None:
         s = self.b.settings
         order_id, title = order.id, title or self._title(order)
         heading = title if order.order_type == DINE_IN or title.startswith("To Go") else f"To Go: {title}"
         if not s.kitchen_kind:
-            self._printed((order_id, title, changes, cancelled, None))
+            self._printed((order_id, title, changes, cancelled, paid, None))
             self.b.message.emit("info", f"{title} saved. No kitchen printer is set up, so nothing was printed.")
             return
         kind, target = s.kitchen_kind, s.kitchen_target
@@ -305,23 +310,27 @@ class Floor(QObject):
                 error = str(e)
             except Exception as e:  # must always report back, or the order stays locked
                 error = f"{type(e).__name__}: {e}"
-            return order_id, title, changes, cancelled, error
+            return order_id, title, changes, cancelled, paid, error
 
         self.printing.add(order_id)
         self.b.start_job(self.printers, work, self._printed)
 
     @Slot(object)
     def _printed(self, result) -> None:
-        order_id, title, changes, cancelled, error = result
+        order_id, title, changes, cancelled, paid, error = result
         self.printing.discard(order_id)
         if error and cancelled:
             self.b.message.emit("bad", f"{title} is cancelled, but the kitchen wasn't told. {error}")
+        elif error and paid:
+            self.b.message.emit("bad", f"{title} is paid, but the kitchen ticket didn't print. Print it from Orders. {error}")
         elif error:
             self.b.message.emit("bad", f"{title} is saved, but the kitchen ticket didn't print. {error}")
         elif not cancelled:
             self.store.mark_sent(order_id, changes)
             if self.order and self.order.id == order_id:
                 self._reload()
+        if paid:
+            self.b.sales.reload()
         self.changed.emit()
 
     def _reload(self) -> None:

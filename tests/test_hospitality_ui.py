@@ -1,7 +1,7 @@
 """Hospitality and hand-kept data, driven through the real window."""
 
 import pytest
-from PySide6.QtCore import Q_ARG, QMetaObject, QObject, Qt
+from PySide6.QtCore import Q_ARG, QMetaObject, QObject, QPointF, Qt
 from PySide6.QtTest import QTest
 
 from barista_pos.hardware.printer import PrinterError
@@ -25,6 +25,13 @@ def press(window, text):
     assert buttons, f"no button {text!r}"
     click(window, buttons[-1])  # dialogs come last
     QTest.qWait(30)
+
+
+def reveal(window, item):
+    """Scroll Setup until the item is near the top."""
+    page = window.findChild(QObject, "setupScreen")
+    page.setProperty("contentY", page.property("contentY") + item.mapToItem(page, QPointF(0, 0)).y() - 150)
+    QTest.qWait(50)
 
 
 def lines(backend):
@@ -226,8 +233,7 @@ def test_start_from_nothing(tmp_path):
         for args, problem in ((("", "10"), "name"), (("GST", "x"), "number"), (("GST", ""), "above 0"), (("GST", "101"), "up to 100")):
             assert problem in backend.addTax(*args, False)
         assert backend.addTax("Levy", "2", True) == ""
-        window.findChild(QObject, "setupScreen").setProperty("contentY", 500)
-        QTest.qWait(50)
+        reveal(window, find(window.contentItem(), placeholderText="VAT"))
         for hint, text in (("VAT", "GST"), ("12", "10")):
             click(window, find(window.contentItem(), placeholderText=hint))
             for c in text:

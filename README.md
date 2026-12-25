@@ -3,15 +3,22 @@
 Offline desktop point of sale, in Python, for retail and hospitality. It can get items and prices
 from ERPNext v15 or v16, or run without ERPNext on data you enter yourself.
 
-**Status: in progress.** Not built yet: payment, customer receipts and cash drawer, sending sales to
-ERPNext, and the payment terminal. Orders can be taken and held, but not paid.
+**Status: works, but not yet tried with real equipment or a live ERPNext site.** Try both before using
+it in a shop. There is no driver for a payment terminal yet, and no refunds, discounts or split bills.
 
 ## What works
 
 - **Retail:** search or scan items, cart, offline tax totals.
 - **Hospitality:** tables by area, servers, Dine in and To Go, orders held open, kitchen tickets with voids.
-- **Data screen:** add items, groups, cashiers, servers, areas and tables by hand.
+- **Payment:** cash with change, cards, mobile payments, and gift certificates, in any mix,
+  including several cards on one sale.
+- **Receipts** on an ESC/POS printer, which also opens the cash drawer for cash sales.
+- **Customer screen:** a second display with the items, total, what is left to pay and the change.
+- **Orders screen:** filter finished sales, reprint, save them as JSON, send them to ERPNext.
+- **Data screen:** add items, groups, payment modes, cashiers (with an optional PIN), servers, areas and tables by hand.
 - **Get items** from ERPNext, which keeps hand-added items.
+
+Light or dark follows the computer unless you choose one, with the sun or moon button or in Setup.
 
 Each start lists the registers on this computer. Choose one, then a cashier. If there are none yet,
 create one with a name, code, industry and shop details. A register holds its own setup and is saved
@@ -27,7 +34,8 @@ Open tables are stored on one computer and aren't shared with others.
 ```
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -e ".[dev]"
-.venv/bin/barista-pos --demo    # sample items, no ERPNext needed
+.venv/bin/barista-pos --demo    # sample items, no ERPNext needed; keeps its own separate data
+.venv/bin/barista-pos --reset-demo    # deletes the demo's data and starts it again
 .venv/bin/barista-pos
 ```
 
@@ -40,15 +48,75 @@ In ERPNext, open a user and generate an API key and secret. The user needs the r
 Enter them in Setup, choose a POS Profile, then press **Get items**. The secret is stored in the
 operating system's password store.
 
-## Kitchen printer
+## Send sales to ERPNext
 
-Any ESC/POS printer, chosen in Setup when Hospitality is on:
+In **Orders**, choose the dates and press **Send to ERPNext**. Every sale shown that hasn't been sent
+becomes a Sales Invoice with *Include Payment* ticked, dated when it was sold.
 
-- **Network:** its address, such as `192.168.1.50` (port 9100 unless you add another).
-- **Installed printer:** its name in Windows, or its CUPS queue name on Linux.
-- **Linux USB:** its device, such as `/dev/usb/lp0`. The user must be in the `lp` group.
+- They arrive as drafts. Setup can submit them instead; only those whose total matches are submitted.
+- The receipt number, table, server, cashier and approval codes go in **Remarks**. Don't remove the
+  start or end of that text on drafts: it is how the app avoids sending a sale twice.
+- A sale is held back, with the reason, if it has an item that isn't in ERPNext.
+- If the connection drops while sending, wait 5 minutes and send again. Nothing is doubled.
+- Give each register its own code, also across computers.
 
-Tickets use Western characters only (code page 437); others print as `?`.
+**Save JSON** writes the same sales to a file, whether or not they were sent.
+
+## Payments
+
+Add or change payment modes in **Data > Payments**. After **Get items**, the POS Profile's modes are used
+and the others are switched off. ERPNext has no gift certificate type, so choose *Gift certificate* there for
+your own; names containing "Gift" or "GC" are recognised.
+
+A gift certificate needs its number, and each number works once. That is only checked on this
+computer, and the app doesn't know which numbers you issued or what they are worth. If it is worth more
+than the sale, the rest is lost and not given as change.
+
+If the app or computer stops during a payment, choose the register again: the payment opens where it
+was. Card payments are never charged again automatically.
+
+To add a terminal, write a driver in `src/barista_pos/hardware/terminal.py`. It needs the bank's or
+maker's protocol document.
+
+A cashier's PIN only confirms who is selling. It doesn't lock Setup or Data.
+
+## Printers
+
+The receipt printer and the kitchen printer are set separately in Setup. Each can be a receipt printer
+(ESC/POS) or an office printer such as an inkjet or laser:
+
+- Setup lists the printers on this computer: those installed in Windows, macOS or Linux, and on Linux also
+  USB printers that are plugged in but not installed. Press **Look again** after connecting one.
+- On Windows, install the printer's driver first, or it won't be listed.
+- On Linux, a USB printer marked *no permission* needs the user to be in the `lp` group.
+- **Office printer** prints each ticket on a full A4 or Letter sheet through the printer's own driver, so it must
+  be installed. The app guesses this from the printer's name; check it in Setup and press **Print test**.
+- For a network printer that isn't installed, enter its address, such as `192.168.1.50` (port 9100
+  unless you add another).
+
+The cash drawer plugs into the receipt printer; an office printer can't open one. Receipt printers get
+Western characters only (code page 437): others print as `?`, and amounts have no currency symbol.
+
+## Customer screen
+
+Connect a second display, set the computer to extend rather than mirror, and choose it in Setup. *In a window*
+shows the same thing in a window you can move, for trying it out. If the display is unplugged the app keeps
+working, and the customer screen returns when it is connected again.
+
+## Scanners
+
+Scanners that type like a keyboard need no setup. For one on a serial port, choose the port in Setup
+(9600 baud). On Linux the user must be in the `dialout` group.
+
+## Build
+
+Run this on each system you want to build for. It creates the folder `dist/BaristaPOS`, which runs
+without Python. So far it has only been built on macOS.
+
+```
+uv pip install --python .venv/bin/python -e ".[build]"
+.venv/bin/pyinstaller packaging/barista-pos.spec
+```
 
 ## Test
 

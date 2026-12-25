@@ -9,7 +9,7 @@ from decimal import Decimal
 
 from .cart import Cart, CartLine
 
-DINE_IN, TO_GO = "dine_in", "to_go"
+DINE_IN, TO_GO, RETAIL = "dine_in", "to_go", "retail"
 
 
 class OrderError(Exception):
@@ -66,14 +66,28 @@ class OrderStore:
         return self.conn.execute("SELECT COUNT(*) FROM orders WHERE status = 'open'").fetchone()[0]
 
     def open_orders(self) -> list[tuple[Order, list[CartLine]]]:
-        ids = self.conn.execute("SELECT id FROM orders WHERE status = 'open' ORDER BY opened_at, id").fetchall()
+        """Tables and To Go. A retail sale is only stored while it is being paid."""
+        ids = self.conn.execute(
+            "SELECT id FROM orders WHERE status = 'open' AND order_type <> 'retail' ORDER BY opened_at, id"
+        ).fetchall()
         return [self.load(r["id"]) for r in ids]
 
-    def load(self, order_id: int) -> tuple[Order, list[CartLine]]:
+    def unfinished_retail(self, register_id: int) -> int | None:
+        row = self.conn.execute(
+            "SELECT id FROM orders WHERE status = 'open' AND order_type = 'retail' AND register_id = ?", (register_id,)
+        ).fetchone()
+        return row["id"] if row else None
+
+    def discard(self, order_id: int) -> None:
+        """Forget a retail sale nobody has paid towards."""
+        with self.conn:
+            self.conn.execute("DELETE FROM orders WHERE id = ? AND status = 'open' AND order_type = 'retail'", (order_id,))
+
+    def load(self, order_id: int, status: str = "open") -> tuple[Order, list[CartLine]]:
         row = self.conn.execute(
             "SELECT id, uuid, order_type, table_id, server_id, cashier_id, customer_name, register_id, opened_at "
-            "FROM orders WHERE id = ? AND status = 'open'",
-            (order_id,),
+            "FROM orders WHERE id = ? AND status = ?",
+            (order_id, status),
         ).fetchone()
         if not row:
             raise OrderError("That order is already closed.")

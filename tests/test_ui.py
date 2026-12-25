@@ -144,6 +144,38 @@ def test_get_items(ui, monkeypatch):
     assert "current sale" in messages[-1][1]
 
 
+def test_light_and_dark(tmp_path):
+    register(tmp_path, cashier="Ana")
+    pixel = lambda w: w.grabWindow().pixelColor(5, 400).lightness()  # noqa: E731
+    with running(tmp_path, demo=True) as (backend, window, _):
+        assert backend.appearance == "system"
+        backend.setAppearance("light")
+        QTest.qWait(400)
+        assert pixel(window) > 200
+        backend.toggleDark()
+        curtain = window.findChild(QObject, "curtain")
+        seen = set()
+        for _ in range(40):
+            QTest.qWait(15)
+            seen.add(pixel(window) // 20)
+        assert len(seen) > 4  # passed through the shades in between
+        assert pixel(window) < 40 and not curtain.isVisible()
+        for _ in range(5):  # impatient tapping ends where the setting says
+            backend.toggleDark()
+        QTest.qWait(500)
+        assert not backend.dark and pixel(window) > 200
+        backend.toggleDark()
+    # Dark from the very first screen, before a register is chosen.
+    with running(tmp_path, demo=True, select=False) as (backend, window, _):
+        assert backend.dark and pixel(window) < 40
+
+
+def test_register_that_was_dark_stays_dark(tmp_path):
+    register(tmp_path, dark=True)
+    with running(tmp_path, demo=True) as (backend, _, _messages):
+        assert backend.dark and backend.appearance == "dark"
+
+
 def test_demo_starts_at_the_register_list(tmp_path):
     with running(tmp_path, demo=True, select=False) as (backend, _, _messages):
         assert not backend.settings.registered
