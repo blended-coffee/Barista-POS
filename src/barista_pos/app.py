@@ -1,0 +1,76 @@
+import argparse
+import sys
+import tempfile
+from pathlib import Path
+
+import shiboken6
+from PySide6.QtCore import QThreadPool
+from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
+from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuickControls2 import QQuickStyle
+
+from .config import data_dir
+from .ui.backend import Backend
+
+UI = Path(__file__).parent / "ui"
+
+
+def build(folder: Path, demo: bool = False):
+    """Create the app, backend and loaded window."""
+    app = QGuiApplication.instance()
+    if not app:
+        app = QGuiApplication(sys.argv[:1])
+        QQuickStyle.setStyle("Basic")
+    app.setApplicationName("Barista POS")
+    for font in sorted((UI / "fonts").glob("*.ttf")):
+        QFontDatabase.addApplicationFont(str(font))
+    app.setFont(QFont("Inter"))
+    backend = Backend(folder, demo)
+    if demo:
+        from .demo import load
+
+        load(backend.db, backend.images)
+        if not backend.registers:
+            backend.createRegister("Demo register", "DEMO", "retail", "Demo Shop", "₱")
+            backend.leaveRegister()  # start at the list, like the real app
+        backend.reload_catalog()
+    app.installEventFilter(backend)
+    engine = QQmlApplicationEngine()
+    engine.rootContext().setContextProperty("backend", backend)
+    engine.load(str(UI / "qml" / "Main.qml"))
+    if not engine.rootObjects():
+        raise SystemExit("The window couldn't be loaded.")
+    return app, backend, engine
+
+
+def run(folder: Path, demo: bool = False) -> int:
+    app, backend, engine = build(folder, demo)
+    code = app.exec()
+    close(app, backend, engine)
+    return code
+
+
+def close(app, backend, engine) -> None:
+    """Take the window down before the backend it is bound to."""
+    QThreadPool.globalInstance().waitForDone()
+    backend.floor.printers.waitForDone()
+    app.processEvents()  # let finished tickets be recorded as sent
+    app.removeEventFilter(backend)
+    for window in engine.rootObjects():
+        shiboken6.delete(window)
+    shiboken6.delete(engine)
+    backend.db.close()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="barista-pos")
+    parser.add_argument("--demo", action="store_true", help="try the app with sample items")
+    args = parser.parse_args()
+    if args.demo:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            return run(Path(folder), demo=True)
+    return run(data_dir())
+
+
+if __name__ == "__main__":
+    sys.exit(main())

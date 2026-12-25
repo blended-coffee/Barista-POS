@@ -1,0 +1,151 @@
+"""Drives the real window with an offscreen display."""
+
+import os
+import threading
+from contextlib import contextmanager
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PySide6.QtCore import QMetaObject, QObject, QPoint, Qt, qInstallMessageHandler
+from PySide6.QtQuick import QQuickItem
+from PySide6.QtTest import QTest
+
+from barista_pos.app import build, close
+from barista_pos.config import Settings
+from barista_pos.db import Database
+from barista_pos.ui import backend as backend_module
+from test_erpnext import fake_site, lists
+
+
+def register(folder, **setup):
+    db = Database(folder / "pos.db")
+    Settings(register_name="Front", **setup).create(db.conn)
+    db.close()
+
+
+@contextmanager
+def running(folder, demo, select=True):
+    warnings = []
+    qInstallMessageHandler(lambda kind, ctx, text: warnings.append(text) if ".qml" in text else None)
+    app, backend, engine = build(folder, demo)
+    window = engine.rootObjects()[0]
+    if len(backend.registers) == 1 and select:
+        backend.selectRegister(backend.registers[0]["id"])
+        backend.setCashier("Ana")
+        QMetaObject.invokeMethod(window.findChild(QObject, "cashierDialog"), "close")
+        QTest.qWait(250)
+    messages = []
+    backend.message.connect(lambda kind, text: messages.append((kind, text, threading.current_thread())))
+    window.requestActivate()
+    QTest.qWait(50)
+    yield backend, window, messages
+    close(app, backend, engine)
+    qInstallMessageHandler(None)
+    assert warnings == []
+
+
+@pytest.fixture
+def ui(tmp_path):
+    register(tmp_path, cashier="Ana")
+    with running(tmp_path, demo=True) as parts:
+        yield parts
+
+
+def fields(item):
+    if item.metaObject().indexOfProperty("placeholderText") >= 0 and item.isVisible():
+        yield item
+    for child in item.childItems():
+        yield from fields(child)
+
+
+def click(window, item):
+    at = item.mapToScene(QPoint(int(item.width() / 2), int(item.height() / 2)))
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, at.toPoint())
+
+
+def scan(window, code):
+    for c in code:
+        QTest.keyClick(window, c)
+    QTest.keyClick(window, Qt.Key_Return)
+    QTest.qWait(20)
+
+
+def test_scan_without_focus(ui):
+    backend, window, _ = ui
+    scan(window, "4800000000001")
+    assert [(x.item_code, x.qty) for x in backend.cart.lines] == [("MUG-WHT", 1)]
+
+
+def test_scan_in_search_keeps_typed_text(ui):
+    backend, window, messages = ui
+    QTest.keyClick(window, Qt.Key_F2)
+    search = window.activeFocusItem()
+    assert isinstance(search, QQuickItem) and search.property("placeholderText")
+    search.setProperty("text", "mug")
+    scan(window, "4800000000004")
+    assert search.property("text") == "mug"
+    scan(window, "9999999999999")
+    assert messages[-1][:2] == ("bad", "No item has the code 9999999999999.")
+    assert [x.item_code for x in backend.cart.lines] == ["BNS-HSE"]
+
+
+def test_scan_in_quantity_box_does_not_change_quantity(ui):
+    backend, window, messages = ui
+    backend.addItem("MUG-WHT")
+    QTest.qWait(200)
+    box = next(f for f in fields(window.contentItem()) if f.property("text") == "1")
+    click(window, box)
+    assert box.hasActiveFocus()
+    scan(window, "4800000000004")
+    assert [(x.item_code, x.qty) for x in backend.cart.lines] == [("MUG-WHT", 1), ("BNS-HSE", 1)]
+    assert messages == []
+
+
+def test_edit_quantity(ui):
+    backend, window, _ = ui
+    backend.addItem("MUG-WHT")
+    QTest.qWait(200)
+    box = next(f for f in fields(window.contentItem()) if f.property("text") == "1")
+    click(window, box)
+    QTest.keyClick(window, "5")
+    QTest.qWait(80)  # a person's pause before Enter
+    QTest.keyClick(window, Qt.Key_Return)
+    assert backend.cart.lines[0].qty == 5
+
+
+def wait_idle(backend):
+    for _ in range(100):
+        QTest.qWait(20)
+        if not backend.busy:
+            return
+    raise AssertionError("still busy")
+
+
+def test_get_items(ui, monkeypatch):
+    backend, _, messages = ui
+    backend.demo = False
+    backend.settings.pos_profile = "Main"
+    monkeypatch.setattr(Settings, "get_secret", lambda self: "s")
+    monkeypatch.setattr(backend_module, "ERPNextClient", lambda *a: fake_site(lists()))
+    backend.getItems()
+    wait_idle(backend)
+    assert messages == [("good", "3 items ready to sell.", threading.main_thread())]
+    assert backend.groups == ["Mugs"]
+
+    monkeypatch.setattr(backend_module, "ERPNextClient", lambda *a: fake_site(lists(), denied={"Item"}))
+    backend.getItems()
+    wait_idle(backend)
+    assert messages[-1][:2] == ("bad", "No access") or "access" in messages[-1][1]
+    assert backend.db.count_items() == 3
+
+    backend.addItem("MUG")
+    backend.getItems()
+    assert "current sale" in messages[-1][1]
+
+
+def test_demo_starts_at_the_register_list(tmp_path):
+    with running(tmp_path, demo=True, select=False) as (backend, _, _messages):
+        assert not backend.settings.registered
+        assert [r["name"] for r in backend.registers] == ["Demo register"]
+        assert backend.setup["taxes"] == []

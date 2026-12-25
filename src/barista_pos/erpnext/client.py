@@ -1,0 +1,106 @@
+"""Small client for ERPNext's built-in API."""
+
+import html
+import json
+import re
+from urllib.parse import urljoin, urlsplit
+
+import httpx
+
+PAGE = 500
+
+
+class ERPNextError(Exception):
+    """Message is shown to the user."""
+
+
+class PermissionDenied(ERPNextError):
+    pass
+
+
+class ERPNextClient:
+    def __init__(self, site_url: str, api_key: str, api_secret: str, transport=None):
+        site_url = site_url.strip().rstrip("/")
+        parts = urlsplit(site_url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ERPNextError("Enter the full site address, such as https://shop.example.com.")
+        if not api_key or not api_secret:
+            raise ERPNextError("Enter the API key and secret.")
+        self.site_url = site_url
+        self._http = httpx.Client(
+            timeout=httpx.Timeout(30, connect=10),
+            headers={"Authorization": f"token {api_key}:{api_secret}", "Accept": "application/json"},
+            transport=transport,
+        )
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self._http.close()
+
+    def call(self, method: str, **params):
+        params = {k: v if isinstance(v, str) else json.dumps(v) for k, v in params.items()}
+        return self._request(f"/api/method/{method}", params).get("message")
+
+    def get_doc(self, doctype: str, name: str) -> dict:
+        return self.call("frappe.client.get", doctype=doctype, name=name)
+
+    def get_all(self, doctype: str, fields: list[str], filters=None, parent: str = "") -> list[dict]:
+        """Every matching record, read page by page."""
+        rows: list[dict] = []
+        params = {"doctype": doctype, "fields": fields, "filters": filters or [], "order_by": "name asc"}
+        if parent:
+            params["parent"] = parent
+        while True:
+            page = self.call(
+                "frappe.client.get_list", **params, limit_start=len(rows), limit_page_length=PAGE
+            )
+            rows += page or []
+            if len(page or []) < PAGE:
+                return rows
+
+    def download(self, path: str) -> bytes:
+        url = urljoin(self.site_url + "/", path)
+        # Never send the API key to another host.
+        if urlsplit(url)[:2] != urlsplit(self.site_url)[:2]:
+            raise ERPNextError("Image is stored on another site.")
+        response = self._http.get(url)
+        response.raise_for_status()
+        return response.content
+
+    def _request(self, path: str, params: dict) -> dict:
+        try:
+            response = self._http.get(self.site_url + path, params=params)
+        except httpx.TimeoutException:
+            raise ERPNextError("ERPNext took too long to answer. Try again.") from None
+        except httpx.HTTPError as e:
+            raise ERPNextError(f"Can't reach {self.site_url}: {e}") from None
+        if response.is_success:
+            try:
+                return response.json()
+            except ValueError:
+                raise ERPNextError("That address answered, but not as an ERPNext site.") from None
+        if response.is_redirect:
+            raise ERPNextError(f"The site redirects to {response.headers.get('location')}. Use that address.")
+        detail = _server_message(response)
+        if response.status_code == 401:
+            raise ERPNextError("ERPNext rejected the API key or secret.")
+        if response.status_code == 403:
+            raise PermissionDenied(detail or "This user doesn't have permission.")
+        if response.status_code == 404:
+            raise ERPNextError(detail or "Not found in ERPNext.")
+        raise ERPNextError(detail or f"ERPNext returned error {response.status_code}.")
+
+
+def _server_message(response: httpx.Response) -> str:
+    try:
+        body = response.json()
+        messages = []
+        for raw in json.loads(body.get("_server_messages") or "[]"):
+            entry = json.loads(raw) if isinstance(raw, str) else raw
+            messages.append(entry.get("message", "") if isinstance(entry, dict) else str(entry))
+        text = " ".join(m for m in messages if m) or body.get("exception") or ""
+    except (ValueError, AttributeError, TypeError):
+        return ""
+    return html.unescape(re.sub(r"<[^>]+>", " ", text)).strip()
