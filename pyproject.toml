@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=69"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +7,8 @@ name = "barista-pos"
 version = "0.1.0"
 description = "Offline desktop point of sale that exchanges items and sales with ERPNext"
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = ["PySide6>=6.8", "httpx>=0.27", "keyring>=25", "pywin32>=306; sys_platform == 'win32'"]
 
 [project.optional-dependencies]
