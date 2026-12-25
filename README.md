@@ -29,7 +29,21 @@ you add one. After **Get items**, the taxes in the POS Profile are used instead.
 
 Open tables are stored on one computer and aren't shared with others.
 
+## Install on Windows
+
+1. Download [`installers/windows/BaristaPOS-Setup-0.1.0.exe`](installers/windows/BaristaPOS-Setup-0.1.0.exe).
+2. Open it and follow the steps. It needs 64-bit Windows 10 or later, but not Python or an administrator.
+3. Open **Barista POS** from the desktop or the Start menu. **Barista POS Demo** in the Start menu has sample items.
+
+The installer isn't signed, so Windows may say it protected your PC. Choose **More info > Run anyway**.
+It hasn't been tried on a Windows computer yet.
+
+To update, close the app and run the newer installer. To remove it, use **Settings > Apps**. Both keep your
+registers and sales, which are in `%LOCALAPPDATA%\BaristaPOS`.
+
 ## Run
+
+This runs it from the source code, on any system.
 
 ```
 uv venv --python 3.12 .venv
@@ -116,6 +130,15 @@ without Python. So far it has only been built on macOS.
 ```
 uv pip install --python .venv/bin/python -e ".[build]"
 .venv/bin/pyinstaller packaging/barista-pos.spec
+```
+
+### Windows installer
+
+This makes the installer in `installers/windows/`, on macOS or Linux. It needs uv, and either NSIS (`makensis`)
+or Docker. The version comes from `pyproject.toml`; change the file name under *Install on Windows* to match.
+
+```
+uv run --no-project --python 3.12 --with pefile packaging/windows/build.py
 ```
 
 ## Test
