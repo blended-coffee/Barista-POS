@@ -159,8 +159,28 @@ class OrderStore:
         if not lines:
             order.uuid = uuid.uuid4().hex
 
-    def mark_sent(self, order_id: int, changes: list[Change]) -> None:
+    def number(self, order_id: int) -> str:
+        """The short number for the customer, once barista_app has given it one."""
+        row = self.conn.execute("SELECT number FROM orders WHERE id = ?", (order_id,)).fetchone()
+        return row["number"] if row else ""
+
+    def _queue(self, register_id: int | None, request: dict | None) -> None:
+        if request:
+            self.conn.execute(
+                "INSERT INTO kitchen_outbox (request_id, register_id, body) VALUES (?, ?, ?)",
+                (request["id"], register_id, json.dumps(request)),
+            )
+
+    def queue(self, register_id: int | None, request: dict | None) -> None:
         with self.conn:
+            self._queue(register_id, request)
+
+    def mark_sent(
+        self, order_id: int, changes: list[Change], register_id: int | None = None, request: dict | None = None
+    ) -> None:
+        """The kitchen has been told. `request` is for its display, stored at the same moment so it is told once."""
+        with self.conn:
+            self._queue(register_id, request)
             self.conn.executemany(
                 "UPDATE order_lines SET sent_qty = ? WHERE id = ? AND order_id = ?",
                 [(str(c.now), c.line_id, order_id) for c in changes],

@@ -16,7 +16,7 @@ it in a shop. There is no driver for a payment terminal yet, and no refunds, dis
 - **Customer screen:** a second display with the items, total, what is left to pay and the change.
 - **Orders screen:** filter finished sales, reprint, save them as JSON, send them to ERPNext.
 - **Data screen:** add items, groups, payment modes, cashiers (with an optional PIN), servers, areas and tables by hand.
-- **Get items** from ERPNext, which keeps hand-added items.
+- **Sync ERPNext** gets items, prices and the POS Profile, and keeps hand-added items.
 
 Light or dark follows the computer unless you choose one, with the sun or moon button or in Setup.
 
@@ -25,7 +25,7 @@ create one with a name, code, industry and shop details. A register holds its ow
 in the local database. Items, cashiers, servers and tables are shared by all registers on the computer.
 
 Taxes are added in Setup: a name, a rate, and whether prices already include it. There are none until
-you add one. After **Get items**, the taxes in the POS Profile are used instead.
+you add one. With ERPNext on, the taxes in the POS Profile are used instead.
 
 Open tables are stored on one computer and aren't shared with others.
 
@@ -57,19 +57,46 @@ On Windows the commands are in `.venv\Scripts\`.
 
 ## Connect to ERPNext
 
+Turn on **Setup > ERPNext > Use ERPNext**. The register then sells with the payment modes, taxes, currency and customer of a
+POS Profile. With it off, it uses the payment modes in **Data > Payments** and the taxes and currency in Setup, and nothing
+is sent. Items already downloaded can still be sold. Each register has its own choice, and neither side's payment modes are
+lost by switching. It can't be switched during a sale.
+
 In ERPNext, open a user and generate an API key and secret. The user needs the roles
 **Accounts User** and **Sales Master Manager** (Item Price is only readable with the latter).
-Enter them in Setup, choose a POS Profile, then press **Get items**. The secret is stored in the
+Enter them in Setup, choose a POS Profile, then press **Sync ERPNext**. Press it again after changing items, prices or the
+POS Profile there. The secret is stored in the
 operating system's password store.
+
+## Kitchen display
+
+Tables and To Go orders can also go to Barista KDS (kitchen) and Barista OSD (customers), through `barista_app` on your
+ERPNext site. The kitchen printer keeps working beside it, or can be left out.
+
+1. Connect to ERPNext as above and choose a POS Profile. The displays must show the same one.
+2. In **Setup > Kitchen display**, turn on **Send orders to the kitchen display**. It tests the connection and says what
+   is wrong, if anything. **Test connection** does that again.
+
+- Without a connection, orders are kept on this computer, also after a restart, and sent when it returns. The staff are
+  told once. Until then the kitchen only knows what the kitchen printer printed.
+- The site gives each order a number, such as `042`, which is printed on the receipt. A To Go order that is paid before
+  it is sent gets its number a moment too late for that: it appears on screen, and the kitchen display shows it.
 
 ## Send sales to ERPNext
 
 In **Orders**, choose the dates and press **Send to ERPNext**. Every sale shown that hasn't been sent
 becomes a Sales Invoice with *Include Payment* ticked, dated when it was sold.
 
-- They arrive as drafts. Setup can submit them instead; only those whose total matches are submitted.
+- They are submitted if ERPNext's total matches. Otherwise, or if ERPNext refuses, for example because stock is short,
+  the invoice stays a draft and the sale shows why. Press **Send to ERPNext** again to retry once that is fixed.
+- To check them yourself first, turn off **Submit invoices when sending sales** in Setup. They then stay drafts.
 - The receipt number, table, server, cashier and approval codes go in **Remarks**. Don't remove the
   start or end of that text on drafts: it is how the app avoids sending a sale twice.
+- They are for the POS Profile's customer. If it has none, they are for **Walk-in Customer**, which `barista_app` adds to
+  the site when it is installed.
+- Items are sent with *Allow Zero Valuation Rate* ticked, so a stock item with no known cost doesn't stop the invoice.
+  Its cost of goods sold is then zero, so receive stock with its cost before selling it. Sending again also ticks it on
+  drafts that are about to be submitted. Nothing else on them is changed, so your corrections stay.
 - A sale is held back, with the reason, if it has an item that isn't in ERPNext.
 - If the connection drops while sending, wait 5 minutes and send again. Nothing is doubled.
 - Give each register its own code, also across computers.
@@ -78,8 +105,7 @@ becomes a Sales Invoice with *Include Payment* ticked, dated when it was sold.
 
 ## Payments
 
-Add or change payment modes in **Data > Payments**. After **Get items**, the POS Profile's modes are used
-and the others are switched off. ERPNext has no gift certificate type, so choose *Gift certificate* there for
+Add or change payment modes in **Data > Payments**. With ERPNext on, the POS Profile's modes are used instead. ERPNext has no gift certificate type, so choose *Gift certificate* there for
 your own; names containing "Gift" or "GC" are recognised.
 
 A gift certificate needs its number, and each number works once. That is only checked on this

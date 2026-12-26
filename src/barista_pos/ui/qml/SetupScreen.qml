@@ -214,6 +214,26 @@ Flickable {
         }
 
         Card {
+            heading: "Kitchen display"
+            visible: page.hospitality
+            readonly property bool ready: backend.setup.useERPNext && backend.setup.siteUrl !== "" && backend.setup.posProfile !== ""
+            id: display
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
+                text: display.ready ? "Sends orders to barista_app on your ERPNext site, for Barista KDS and Barista OSD."
+                    : "Needs barista_app on your ERPNext site. Turn on ERPNext below, connect to it and choose a POS Profile first."
+            }
+            Toggle { objectName: "displayToggle"; visible: display.ready; text: "Send orders to the kitchen display"; checked: backend.setup.kitchenDisplay; onToggled: { backend.setOption("kitchen_display", checked); if (checked) backend.kitchen.test() } }
+            PosButton { visible: display.ready; text: backend.kitchen.testing ? "Testing" : "Test connection"; enabled: !backend.kitchen.testing; onClicked: backend.kitchen.test() }
+            Label {
+                visible: backend.kitchen.waiting > 0
+                Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.warn; font.pixelSize: Theme.small
+                text: backend.kitchen.waiting + (backend.kitchen.waiting === 1 ? " order is" : " orders are") + " waiting to be sent."
+                    + (backend.setup.kitchenDisplay ? " This is tried every few seconds." : "")
+            }
+        }
+
+        Card {
             heading: "Barcode scanner"
             Flow {
                 Layout.fillWidth: true
@@ -275,7 +295,7 @@ Flickable {
             readonly property bool own: !backend.setup.fromERPNext
             Label {
                 Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
-                text: !taxes.own ? "These come from your POS Profile. Change them in ERPNext, then press Get items."
+                text: !taxes.own ? "These come from your POS Profile. Change them in ERPNext, then press Sync ERPNext."
                     : backend.setup.taxes.length ? "Applied to every item sold on this register."
                     : "No taxes. Add one only if your shop charges it."
             }
@@ -324,45 +344,56 @@ Flickable {
 
         Card {
             heading: "ERPNext"
-            Caption { text: "Address" }
-            Field { id: url; Layout.fillWidth: true; text: backend.setup.siteUrl; placeholderText: "https://shop.example.com" }
+            Toggle { objectName: "erpnextToggle"; text: "Use ERPNext"; checked: backend.setup.useERPNext; onToggled: backend.useERPNext(checked) }
             Label {
-                visible: url.text.startsWith("http://")
-                Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.bad; font.pixelSize: Theme.small
-                text: "This address isn't encrypted. Others on the network could read your API key. Use https if you can."
+                Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
+                text: backend.setup.useERPNext ? "Payment modes, taxes and currency come from the POS Profile once you press Sync ERPNext."
+                    : "Off: this register uses the payment modes in Data, and the taxes and currency set here."
             }
-            Caption { text: "API key" }
-            Field { id: key; Layout.fillWidth: true; text: backend.setup.apiKey }
-            Caption { text: "API secret" }
-            Field { id: secret; Layout.fillWidth: true; echoMode: TextInput.Password; placeholderText: backend.setup.apiKey ? "Leave empty to keep the saved secret" : "" }
-            PosButton {
-                Layout.topMargin: 8
-                text: "Connect"; enabled: backend.busy === "" && url.text !== "" && key.text !== ""
-                onClicked: { backend.connectSite(url.text, key.text, secret.text); secret.clear() }
-            }
-            Caption { text: "POS Profile"; Layout.topMargin: 14 }
-            Flow {
+            ColumnLayout {
+                visible: backend.setup.useERPNext
                 Layout.fillWidth: true
-                spacing: 8
-                Repeater {
-                    model: backend.profiles
-                    Chip {
-                        required property string modelData
-                        text: modelData; rest: Theme.raised
-                        current: backend.setup.posProfile === modelData
-                        onClicked: backend.setProfile(modelData)
-                    }
+                spacing: parent.spacing
+                Caption { text: "Address" }
+                Field { id: url; Layout.fillWidth: true; text: backend.setup.siteUrl; placeholderText: "https://shop.example.com" }
+                Label {
+                    visible: /^http:\/\//i.test(url.text) && !/^http:\/\/(localhost|127(\.\d+){3}|\[::1\])(:\d+)?(\/|$)/i.test(url.text)
+                    Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.bad; font.pixelSize: Theme.small
+                    text: "This address isn't encrypted. Others on the network could read your API key. Use https if you can."
                 }
-                Label { visible: backend.profiles.length === 0; text: "Connect to see your profiles." }
+                Caption { text: "API key" }
+                Field { id: key; Layout.fillWidth: true; text: backend.setup.apiKey }
+                Caption { text: "API secret" }
+                Field { id: secret; Layout.fillWidth: true; echoMode: TextInput.Password; placeholderText: backend.setup.apiKey ? "Leave empty to keep the saved secret" : "" }
+                PosButton {
+                    Layout.topMargin: 8
+                    text: "Connect"; enabled: backend.busy === "" && url.text !== "" && key.text !== ""
+                    onClicked: { backend.connectSite(url.text, key.text, secret.text); secret.clear() }
+                }
+                Caption { text: "POS Profile"; Layout.topMargin: 14 }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Repeater {
+                        model: backend.profiles
+                        Chip {
+                            required property string modelData
+                            text: modelData; rest: Theme.raised
+                            current: backend.setup.posProfile === modelData
+                            onClicked: backend.setProfile(modelData)
+                        }
+                    }
+                    Label { visible: backend.profiles.length === 0; text: "Connect to see your profiles." }
+                }
+                RowLayout {
+                    Layout.topMargin: 10
+                    spacing: 14
+                    PosButton { text: "Sync ERPNext"; primary: true; enabled: backend.busy === "" && backend.setup.posProfile !== ""; onClicked: backend.getItems() }
+                    Label { text: backend.busy || backend.catalogInfo; color: Theme.muted; Layout.fillWidth: true }
+                }
+                Toggle { Layout.topMargin: 6; text: "Submit invoices when sending sales"; checked: backend.setup.submitSales; onToggled: backend.setOption("submit_sales", checked) }
+                Label { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.small; text: "On: those whose totals match are submitted, including drafts sent earlier. Off: they stay drafts for someone to check." }
             }
-            RowLayout {
-                Layout.topMargin: 10
-                spacing: 14
-                PosButton { text: "Get items"; primary: true; enabled: backend.busy === "" && backend.setup.posProfile !== ""; onClicked: backend.getItems() }
-                Label { text: backend.busy || backend.catalogInfo; color: Theme.muted; Layout.fillWidth: true }
-            }
-            Toggle { Layout.topMargin: 6; text: "Submit invoices when sending sales"; checked: backend.setup.submitInvoices; onToggled: backend.setOption("submit_invoices", checked) }
-            Label { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.small; text: "Off: they arrive as drafts for someone to check. On: those whose totals match are submitted." }
         }
 
         RowLayout {

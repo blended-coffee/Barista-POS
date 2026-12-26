@@ -6,7 +6,7 @@ import pytest
 
 from barista_pos.db import Database
 from barista_pos.erpnext import client as client_module
-from barista_pos.erpnext.client import ERPNextClient, ERPNextError, PermissionDenied
+from barista_pos.erpnext.client import ERPNextClient, ERPNextError, PermissionDenied, site_address
 from barista_pos.erpnext.pull import check_access, pull_catalog, rules_from_profile
 
 DOCS = {
@@ -112,3 +112,30 @@ def test_errors():
         ERPNextClient("shop.test", "k", "s")
     with pytest.raises(ERPNextError, match="another site"):
         site.download("https://evil.test/x.png")
+
+
+@pytest.mark.parametrize("typed, address", [
+    ("localhost:8000", "http://localhost:8000"), (" 127.0.0.1:8000/ ", "http://127.0.0.1:8000"),
+    ("LOCALHOST", "http://LOCALHOST"), ("[::1]:8000", "http://[::1]:8000"),
+    ("http://localhost:8000/", "http://localhost:8000"), ("https://shop.test/", "https://shop.test"),
+    ("shop.test", "shop.test"), ("localhost.evil.test", "localhost.evil.test"),
+])
+def test_site_address(typed, address):
+    assert site_address(typed) == address
+    if "://" in address:
+        assert ERPNextClient(typed, "k", "s").site_url == address
+    else:
+        with pytest.raises(ERPNextError, match="full site address"):
+            ERPNextClient(typed, "k", "s")
+
+
+@pytest.mark.parametrize("apps, customer", [({}, ""), ({"barista_app": {}}, "Walk-in Customer")])
+def test_profile_without_a_customer(monkeypatch, apps, customer):
+    monkeypatch.setitem(DOCS, "POS Profile", {**DOCS["POS Profile"], "customer": None})
+    site, real = fake_site(lists()), ERPNextClient.call
+    answers = {
+        "frappe.utils.change_log.get_versions": {"erpnext": {"version": "16.0.0"}, **apps},
+        "barista_app.api.pos.info": {"api_version": 1, "pos_profiles": ["Main"], "walk_in_customer": "Walk-in Customer"},
+    }
+    monkeypatch.setattr(ERPNextClient, "call", lambda self, m, **kw: answers[m] if m in answers else real(self, m, **kw))
+    assert pull_catalog(site, "Main")["profile"]["customer"] == customer

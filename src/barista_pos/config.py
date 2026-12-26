@@ -42,6 +42,7 @@ def check_register(name: str, code: str) -> tuple[str, str]:
 
 @dataclass
 class Settings:
+    use_erpnext: bool = False  # otherwise the shop's own payment modes, taxes and currency are used
     site_url: str = ""
     api_key: str = ""
     pos_profile: str = ""
@@ -60,6 +61,7 @@ class Settings:
     kitchen_kind: str = ""  # "", "network", "system" or "device"
     kitchen_target: str = ""
     kitchen_width: int = 42  # characters per line: 42 on 80 mm paper, 32 on 58 mm; 0 for an office printer
+    kitchen_display: bool = False  # also send orders to barista_app, for Barista KDS and OSD
     receipt_kind: str = ""
     receipt_target: str = ""
     receipt_width: int = 42
@@ -68,7 +70,7 @@ class Settings:
     drawer: bool = False  # a cash drawer is plugged into the receipt printer
     terminal: str = ""  # only "simulator", and only in the demo
     scanner_port: str = ""  # empty for a scanner that types like a keyboard
-    submit_invoices: bool = False
+    submit_sales: bool = True  # not submit_invoices, which was saved as off before this became the default
     customer_screen: str = ""  # a screen's name, or "window"
     promo: bool = False  # show the pictures below beside the sale on the customer screen
     promo_images: list[str] = field(default_factory=list)
@@ -83,6 +85,8 @@ class Settings:
         if "shop_taxes" not in raw and float(raw.get("shop_tax_rate") or 0):
             tax = {"name": raw["shop_tax_name"], "rate": raw["shop_tax_rate"], "inclusive": raw["shop_tax_inclusive"]}
             raw = {**raw, "shop_taxes": [tax]}
+        # Before this was a choice, being connected meant using it.
+        raw = {"use_erpnext": bool(raw.get("site_url")), **raw}
         names = {f.name for f in fields(cls)}
         return {k: v for k, v in raw.items() if k in names}
 

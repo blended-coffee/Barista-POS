@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ..core.totals import NOT_APPLICABLE, Rules, Tax, dec, tax_problems
 from .client import ERPNextClient, ERPNextError, PermissionDenied
+from .kitchen import walk_in_customer
 
 # What we read, and the standard role that grants it.
 NEEDED = {
@@ -113,7 +114,7 @@ def pull_catalog(client: ERPNextClient, profile_name: str, progress=lambda text:
         "profile": {
             "name": profile_name,
             "company": profile.get("company"),
-            "customer": profile.get("customer") or "",
+            "customer": profile.get("customer") or walk_in_customer(client),
             "warehouse": profile.get("warehouse"),
             "update_stock": int(profile.get("update_stock") or 0),
             "price_list": price_list,

@@ -283,7 +283,7 @@ class Floor(QObject):
 
     def print_paid(self, order: Order, changes: list[Change]) -> None:
         """Tell the kitchen about items that were paid for before being sent."""
-        if self.b.settings.kitchen_kind:
+        if self.b.settings.kitchen_kind or self.b.kitchen.on:
             self._print(order, changes, paid=True)
         else:
             self.store.mark_sent(order.id, changes)
@@ -292,11 +292,16 @@ class Floor(QObject):
         s = self.b.settings
         order_id, title = order.id, title or self._title(order)
         heading = title if order.order_type == DINE_IN or title.startswith("To Go") else f"To Go: {title}"
+        told = self.b.kitchen.request(
+            order, changes, self._name("dining_tables", order.table_id), self._name("servers", order.server_id)
+        )
         if not s.kitchen_kind:
-            self._printed((order_id, title, changes, cancelled, paid, None))
+            self._printed((order_id, title, changes, cancelled, paid, s.id, told, None))
+            if told:
+                return
             self.b.message.emit("info", f"{title} saved. No kitchen printer is set up, so nothing was printed.")
             return
-        kind, target = s.kitchen_kind, s.kitchen_target
+        kind, target, register_id = s.kitchen_kind, s.kitchen_target, s.id
         ticket = kitchen_ticket(
             heading, self._name("servers", order.server_id), [(c.name, c.qty) for c in changes],
             datetime.now(), s.kitchen_width,
@@ -310,15 +315,17 @@ class Floor(QObject):
                 error = str(e)
             except Exception as e:  # must always report back, or the order stays locked
                 error = f"{type(e).__name__}: {e}"
-            return order_id, title, changes, cancelled, paid, error
+            return order_id, title, changes, cancelled, paid, register_id, told, error
 
         self.printing.add(order_id)
         self.b.start_job(self.printers, work, self._printed)
 
     @Slot(object)
     def _printed(self, result) -> None:
-        order_id, title, changes, cancelled, paid, error = result
+        order_id, title, changes, cancelled, paid, register_id, told, error = result
         self.printing.discard(order_id)
+        if cancelled:  # it can't be sent again, so the display is told even if the paper failed
+            self.store.queue(register_id, told)
         if error and cancelled:
             self.b.message.emit("bad", f"{title} is cancelled, but the kitchen wasn't told. {error}")
         elif error and paid:
@@ -326,12 +333,15 @@ class Floor(QObject):
         elif error:
             self.b.message.emit("bad", f"{title} is saved, but the kitchen ticket didn't print. {error}")
         elif not cancelled:
-            self.store.mark_sent(order_id, changes)
+            self.store.mark_sent(order_id, changes, register_id, told)
             if self.order and self.order.id == order_id:
                 self._reload()
         if paid:
             self.b.sales.reload()
         self.changed.emit()
+        if told:
+            self.b.kitchen.changed.emit()
+            self.b.kitchen.send_waiting()
 
     def _reload(self) -> None:
         try:

@@ -29,7 +29,7 @@ out.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory() as tmp:
     folder = Path(tmp)
     db = Database(folder / "pos.db")
-    Settings(register_name="Front counter", cashier="Ana", shop_symbol="₱").create(db.conn)
+    Settings(register_name="Front counter", cashier="Ana", shop_symbol="₱", use_erpnext=True).create(db.conn)
     db.close()
     app, backend, engine = build(folder, demo=True)
     window = engine.rootObjects()[0]
@@ -110,7 +110,7 @@ with tempfile.TemporaryDirectory() as tmp:
         backend.pay.take(mode, backend.pay.state["dueText"], "" if mode == "Cash" else "731204")
         backend.pay.leave()
     backend.sales.store.sent(2, "ACC-SINV-2026-00041")
-    backend.sales.store.not_sent([3], "Gooseneck kettle 1 L isn't in ERPNext. Add it there, then get items.")
+    backend.sales.store.not_sent([3], "Gooseneck kettle 1 L isn't in ERPNext. Add it there, then press Sync ERPNext.")
     window.findChild(QObject, "toast").setProperty("opacity", 0)
     screen("orders")
     QTest.qWait(50)

@@ -95,6 +95,8 @@ class SalesDesk(QObject):
     def reload(self) -> None:
         if self._period:
             self._set_period(self._period)  # the app may have been open since yesterday
+        if not self.b.settings.use_erpnext:
+            self._filters["sent"] = ""  # its button isn't shown
         self._rows = self.store.find(self._filters, SHOWN)
         self._summary = self.store.summary(self._filters)
         self.changed.emit()
@@ -123,6 +125,7 @@ class SalesDesk(QObject):
         s = self._summary
         return {
             "count": s["count"], "total": self.b.money(s["total"], True), "unsent": s["unsent"],
+            "drafts": s["drafts"] if self.b.settings.submit_sales else 0,
             "modes": [{"mode": m, "amount": self.b.money(a)} for m, a in sorted(s["modes"].items())],
             "more": max(0, s["count"] - SHOWN),
         }
@@ -237,22 +240,22 @@ class SalesDesk(QObject):
 
     @Slot()
     def sendToERPNext(self) -> None:
-        """Send every sale in the current filter that hasn't been sent."""
+        """Send every sale in the current filter that hasn't been sent, and submit those still drafts."""
         b, s = self.b, self.b.settings
         if b.demo:
             b.message.emit("info", "The demo never contacts ERPNext.")
             return
         profile = b.db.profile()
-        if not profile or not s.api_key:
-            b.message.emit("bad", "Connect to ERPNext in Setup and get items first.")
+        if not s.use_erpnext or not profile or not s.api_key:
+            b.message.emit("bad", "Connect to ERPNext in Setup and press Sync ERPNext first.")
             return
         try:
             secret = s.get_secret()
         except Exception as e:
             b.message.emit("bad", f"Couldn't use this computer's password store: {e}")
             return
-        filters = {**self._filters, "sent": "no"}
-        site, key, submit = s.site_url, s.api_key, s.submit_invoices
+        site, key, submit = s.site_url, s.api_key, s.submit_sales
+        filters = {**self._filters, "sent": "open" if submit else "no"}
 
         def work(progress):
             db = Database(b.folder / "pos.db")
@@ -271,9 +274,11 @@ class SalesDesk(QObject):
 
     def _sent(self, r: dict) -> None:
         self.reload()
-        parts = [f"{r['sent']:,} sent"]
-        parts += [f"{r[k]:,} {label}" for k, label in (
+        parts = [f"{r[k]:,} {k}" for k in ("sent", "submitted") if r[k]]
+        problems = [f"{r[k]:,} {label}" for k, label in (
             ("held", "held back"), ("refused", "refused by ERPNext"), ("different", "with a different total"),
+            ("drafts", "couldn't be submitted"), ("gone", "no longer in ERPNext"),
         ) if r[k]]
-        fine = len(parts) == 1
+        fine = not problems
+        parts = parts + problems or ["Nothing left to send"]
         self.b.message.emit("good" if fine else "bad", ", ".join(parts) + ("." if fine else ". Open them to see why."))

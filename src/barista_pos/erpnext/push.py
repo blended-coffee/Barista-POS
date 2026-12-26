@@ -8,7 +8,8 @@ import re
 from decimal import Decimal
 
 from ..core.sales import SalesStore, maybe_running
-from .client import ERPNextClient, ERPNextError, PermissionDenied, Unanswered
+from .client import ERPNextClient, ERPNextError, PermissionDenied, Unanswered, Unreachable
+from .kitchen import installed, submit_invoice, walk_in_customer
 
 BATCH = 25  # ERPNext allows 200, but each request must finish before the web server gives up
 SUBMIT_BATCH = 19  # from 20 on, ERPNext submits in the background and doesn't report back
@@ -35,7 +36,7 @@ def invoice(sale: dict, profile: dict) -> dict:
     day, clock = sale["closed_at"][:10], sale["closed_at"][11:19]
     return {
         "doctype": "Sales Invoice", "is_pos": 1, "pos_profile": source["pos_profile"],
-        "company": source["company"], "customer": source["customer"],
+        "company": source["company"], "customer": source["customer"] or profile["customer"],
         "set_posting_time": 1, "posting_date": day, "posting_time": clock, "due_date": day,
         "currency": source["currency"], "selling_price_list": source["price_list"],
         "update_stock": source["update_stock"], "set_warehouse": source["warehouse"],
@@ -47,6 +48,8 @@ def invoice(sale: dict, profile: dict) -> dict:
             {
                 "item_code": x["item_code"], "qty": float(x["qty"]), "uom": x["uom"],
                 "rate": float(x["rate"]), "price_list_rate": float(x["rate"]),
+                # Otherwise ERPNext won't submit a stock item whose cost it doesn't know.
+                "allow_zero_valuation_rate": 1,
             }
             for x in sale["lines"]
         ],
@@ -62,15 +65,15 @@ def problem(sale: dict, profile: dict, erpnext_items: set[str], modes: set[str])
     """Why this sale can't go to ERPNext yet, if it can't."""
     local = [x["name"] for x in sale["lines"] if x["item_code"] not in erpnext_items]
     if local:
-        return f"{', '.join(dict.fromkeys(local))} isn't in ERPNext. Add it there, then get items."
-    if not (sale["erpnext"] or profile)["customer"]:
-        return "The POS Profile has no customer. Set one in ERPNext, then get items."
+        return f"{', '.join(dict.fromkeys(local))} isn't in ERPNext. Add it there, then press Sync ERPNext."
+    if not ((sale["erpnext"] or profile)["customer"] or profile["customer"]):
+        return "The POS Profile has no customer. Set one in ERPNext, or update barista_app there, then press Sync ERPNext."
     if not sale["erpnext"]:
         if sale["taxes"] or profile["taxes"]:
             return "It was sold before this register used the POS Profile, so its taxes don't match. Enter it by hand."
     missing = [p["mode"] for p in sale["payments"] if p["mode"] not in modes]
     if missing:
-        return f"The payment mode {missing[0]} isn't in the POS Profile. Add it there, then get items."
+        return f"The payment mode {missing[0]} isn't in the POS Profile. Add it there, then press Sync ERPNext."
     return ""
 
 
@@ -91,27 +94,35 @@ def send_sales(
     client: ERPNextClient, store: SalesStore, sales: list[dict], profile: dict,
     erpnext_items: set[str], modes: set[str], submit: bool = False, progress=lambda text: None,
 ) -> dict:
-    """Returns how many were sent, held back, refused, and sent with a different total.
+    """Sales that were sent before are only looked at again, and submitted if they are still drafts.
+
+    Returns how many were sent and submitted, and how many were held back, refused, sent with a different total,
+    left as drafts because ERPNext wouldn't submit them, or are gone from ERPNext.
 
     Each outcome is stored as soon as it is known, so stopping halfway loses nothing.
     """
-    result = {"sent": 0, "held": 0, "refused": 0, "different": 0}
+    result = {"sent": 0, "held": 0, "refused": 0, "different": 0, "submitted": 0, "drafts": 0, "gone": 0}
     if any(maybe_running(s) for s in sales):
         raise ERPNextError("ERPNext may still be working on the last send. Try again in 5 minutes.")
+    if not profile["customer"]:  # items were last downloaded before the site had one to offer
+        profile = {**profile, "customer": walk_in_customer(client)}
     ready = []
+    created = [(s, s["erpnext_name"]) for s in sales if s["erpnext_name"]]
     for sale in sales:
+        if sale["erpnext_name"]:
+            continue
         if reason := problem(sale, profile, erpnext_items, modes):
             store.not_sent([sale["id"]], reason)
             result["held"] += 1
         else:
             ready.append(sale)
-    if not ready:
+    if not ready and not created:
         return result
 
     progress("Checking what ERPNext already has")
-    created: list[tuple[dict, str]] = []
     new = []
-    existing = _existing(client, ready)
+    inserted = set()
+    existing = _existing(client, ready) if ready else {}
     for sale in ready:
         row = existing.get(sale["receipt_no"])
         if not row:
@@ -145,6 +156,7 @@ def send_sales(
         for sale, name in zip(batch, names):
             store.sent(sale["id"], name, "Its total hasn't been compared with ERPNext's yet.")
             created.append((sale, name))
+            inserted.add(name)
 
     for start in range(0, len(new), BATCH):
         progress(f"Sending {start + 1} to {min(start + BATCH, len(new))} of {len(new)}")
@@ -162,26 +174,79 @@ def send_sales(
             )
         }
         for sale, name in part:
-            row, note = rows.get(name), ""
-            theirs = Decimal(str((row or {}).get("rounded_total") or (row or {}).get("grand_total") or 0))
-            if not row or round(theirs, 2) != Decimal(sale["total"]):
+            result["sent"] += not sale["erpnext_name"]
+            row = rows.get(name)
+            if not row or row["docstatus"] == 2:
+                store.sent(sale["id"], name, f"{name} was {'cancelled in' if row else 'removed from'} ERPNext.", done=True)
+                result["gone"] += 1
+                continue
+            note = ""
+            theirs = Decimal(str(row.get("rounded_total") or row.get("grand_total") or 0))
+            if round(theirs, 2) != Decimal(sale["total"]):
                 note = f"ERPNext's total is {theirs:,.2f}, not {Decimal(sale['total']):,.2f}. Check {name}."
                 result["different"] += 1
             elif not row["docstatus"]:
                 matching.append((sale, name))
-            store.sent(sale["id"], name, note)
-            result["sent"] += 1
+            store.sent(sale["id"], name, note, done=row["docstatus"] == 1)
 
-    if submit:
-        for start in range(0, len(matching), SUBMIT_BATCH):
-            progress("Submitting")
-            part = matching[start : start + SUBMIT_BATCH]
-            failed = client.post(
-                "frappe.desk.doctype.bulk_update.bulk_update.submit_cancel_or_update_docs",
-                doctype="Sales Invoice", docnames=[name for _, name in part], action="submit",
-            ) or []
-            for sale, name in part:
-                if name in failed:
-                    store.sent(sale["id"], name, f"{name} was saved but couldn't be submitted. Open it in ERPNext.")
-                    result["refused"] += 1
+    if submit and matching:
+        _submit(client, store, matching, inserted, result, progress)
     return result
+
+
+def _update_draft(client: ERPNextClient, name: str) -> None:
+    """Bring a draft from an earlier send up to date. Only this is changed, as someone may have corrected the rest."""
+    doc = client.get_doc("Sales Invoice", name)
+    missing = [x for x in doc["items"] if not x.get("allow_zero_valuation_rate")]
+    if doc["docstatus"] or not missing:
+        return
+    for item in missing:
+        item["allow_zero_valuation_rate"] = 1
+    client.post("frappe.client.save", doc=doc)  # refused if someone changed it in the meantime
+
+
+def _submit(
+    client: ERPNextClient, store: SalesStore, drafts: list[tuple[dict, str]], inserted: set[str], result: dict, progress,
+) -> None:
+    """Those that can't be submitted stay drafts, with the reason, and are tried again with the next send."""
+
+    def outcome(sale: dict, name: str, reason: str) -> None:
+        store.sent(sale["id"], name, reason, done=not reason)
+        result["drafts" if reason else "submitted"] += 1
+
+    ready = []
+    for sale, name in drafts:
+        if name not in inserted:
+            progress(f"Updating {name}")
+            try:
+                _update_draft(client, name)
+            except (Unanswered, Unreachable) as e:
+                raise type(e)(f"{e} Some invoices are still drafts. Send again to submit them.") from None
+            except ERPNextError as e:
+                outcome(sale, name, f"{name} is still a draft: it couldn't be updated. {e}")
+                continue
+        ready.append((sale, name))
+    drafts = ready
+
+    if installed(client):
+        for number, (sale, name) in enumerate(drafts, 1):
+            progress(f"Submitting {number} of {len(drafts)}")
+            try:
+                submit_invoice(client, name)
+            except (Unanswered, Unreachable) as e:
+                raise type(e)(f"{e} Some invoices are still drafts. Send again to submit them.") from None
+            except ERPNextError as e:
+                outcome(sale, name, f"{name} is still a draft. {e}")
+            else:
+                outcome(sale, name, "")
+        return
+    # Without barista_app, ERPNext only says which ones failed.
+    for start in range(0, len(drafts), SUBMIT_BATCH):
+        progress("Submitting")
+        part = drafts[start : start + SUBMIT_BATCH]
+        failed = client.post(
+            "frappe.desk.doctype.bulk_update.bulk_update.submit_cancel_or_update_docs",
+            doctype="Sales Invoice", docnames=[name for _, name in part], action="submit",
+        ) or []
+        for sale, name in part:
+            outcome(sale, name, f"{name} is still a draft: it couldn't be submitted. Open it in ERPNext." if name in failed else "")

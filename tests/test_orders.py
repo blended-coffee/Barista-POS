@@ -57,7 +57,8 @@ def test_upgrade_from_first_version(tmp_path):
         db = Database(path)
         assert db.item_by_barcode("MUG")["rate"] == D(5) and db.profile() == {"name": "Main"}
         assert Records(db.conn).get("items", "MUG")["locked"]
-        assert [r["mode"] for r in db.conn.execute("SELECT name AS mode FROM modes")] == ["GCash"]
+        assert [r["mode"] for r in db.payment_modes(True)] == ["GCash"]
+        assert [r["mode"] for r in db.payment_modes()] == ["Cash", "Card", "Mobile payment", "Gift certificate"]
         db.close()
 
 

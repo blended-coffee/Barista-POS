@@ -28,6 +28,7 @@ class DataEditor(QObject):
                 "price": self.b.money(Decimal(r["rate"])) if r["rate"] else "", "source": {"erpnext": "ERPNext", "local": "Local"}.get(r["source"], ""),
             }
             for r in self.records.rows(self._kind, self._text)
+            if self._kind != "modes" or self.b.settings.use_erpnext or r["local"]
         ]
         self.rowsChanged.emit()
 

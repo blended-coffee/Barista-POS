@@ -18,7 +18,7 @@ from ..core.cart import Cart, CartError
 from ..core.records import RecordError, Records
 from ..core.totals import dec, rnd
 from ..db import Database
-from ..erpnext.client import ERPNextClient, ERPNextError
+from ..erpnext.client import ERPNextClient, ERPNextError, site_address
 from ..erpnext.pull import (
     check_access, download_images, image_path, list_profiles, pull_catalog, rules_from_profile,
 )
@@ -28,13 +28,14 @@ from ..hardware.terminal import DRIVERS
 from ..hardware.tickets import OFFICE
 from .data import DataEditor
 from .floor import Floor
+from .kitchen import KitchenLink
 from .pay import Pay
 from .sales import SalesDesk
 
 PAGE = 60
 SCHEMES = {"system": Qt.ColorScheme.Unknown, "light": Qt.ColorScheme.Light, "dark": Qt.ColorScheme.Dark}
 # Settings the Setup screen may change directly.
-OPTIONS = ("receipt_auto", "receipt_footer", "drawer", "terminal", "scanner_port", "submit_invoices", "customer_screen", "promo")
+OPTIONS = ("receipt_auto", "receipt_footer", "drawer", "terminal", "scanner_port", "submit_sales", "customer_screen", "promo", "kitchen_display")
 
 
 def _local_date(utc: str) -> str:
@@ -183,6 +184,7 @@ class Backend(QObject):
         self._items = ItemsModel(self)
         self._cart_model = CartModel(self)
         self._data = DataEditor(self)
+        self._kitchen = KitchenLink(self)
         self._floor = Floor(self)
         self._sales = SalesDesk(self)
         self._pay = Pay(self)
@@ -200,6 +202,10 @@ class Backend(QObject):
         return self._floor
 
     @Property(QObject, constant=True)
+    def kitchen(self):
+        return self._kitchen
+
+    @Property(QObject, constant=True)
     def pay(self):
         return self._pay
 
@@ -215,11 +221,14 @@ class Backend(QObject):
     # Catalog
 
     def reload_catalog(self) -> None:
-        self._profile = self.db.profile() or self.settings.shop_profile()
+        self._profile = (self.settings.use_erpnext and self.db.profile()) or self.settings.shop_profile()
         self.cart.rules = rules_from_profile(self._profile)
         self._items.search("", "")
         self.catalogChanged.emit()
         self.refresh_cart()
+
+    def payment_modes(self) -> list[dict]:
+        return self.db.payment_modes(from_profile="downloaded_at" in self._profile)
 
     def money(self, value: Decimal, symbol: bool = False) -> str:
         return (self._profile.get("symbol", "") if symbol else "") + f"{value:,.2f}"
@@ -422,7 +431,7 @@ class Backend(QObject):
     def setup(self):
         s = self.settings
         return {
-            "siteUrl": s.site_url, "apiKey": s.api_key, "posProfile": s.pos_profile,
+            "useERPNext": s.use_erpnext, "siteUrl": s.site_url, "apiKey": s.api_key, "posProfile": s.pos_profile,
             "registered": s.registered, "signedIn": self._signed_in, "registerName": s.register_name, "createdAt": _local_date(s.created_at),
             "register": s.register, "cashier": s.cashier, "industry": s.industry,
             "shopName": s.shop_name, "shopSymbol": s.shop_symbol,
@@ -431,9 +440,10 @@ class Backend(QObject):
                 for t in self._profile["taxes"]
             ],
             "kitchenKind": s.kitchen_kind, "kitchenTarget": s.kitchen_target, "kitchenWidth": s.kitchen_width,
+            "kitchenDisplay": s.kitchen_display,
             "receiptKind": s.receipt_kind, "receiptTarget": s.receipt_target, "receiptWidth": s.receipt_width,
             "receiptAuto": s.receipt_auto, "receiptFooter": s.receipt_footer, "drawer": s.drawer,
-            "terminal": s.terminal, "scannerPort": s.scanner_port, "submitInvoices": s.submit_invoices,
+            "terminal": s.terminal, "scannerPort": s.scanner_port, "submitSales": s.submit_sales,
             "customerScreen": s.customer_screen, "promo": s.promo, "demo": self.demo,
             "fromERPNext": "downloaded_at" in self._profile,
         }
@@ -669,6 +679,7 @@ class Backend(QObject):
         self.reload_catalog()
         self.settingsChanged.emit()
         self.promosChanged.emit()
+        self._kitchen.changed.emit()
         self.profilesChanged.emit()
 
     @Slot(int)
@@ -693,7 +704,8 @@ class Backend(QObject):
         """Make a register and start using it. Returns what's wrong, or nothing if created."""
         if industry not in ("retail", "hospitality"):
             return "Choose Retail or Hospitality."
-        s = Settings(industry=industry, shop_name=shop.strip(), shop_symbol=symbol.strip()[:4])
+        others = Settings.registers(self.db.conn)
+        s = Settings(use_erpnext=any(r.use_erpnext for r in others), industry=industry, shop_name=shop.strip(), shop_symbol=symbol.strip()[:4])
         try:
             s.register_name, s.register = check_register(name, code)
             s.create(self.db.conn)
@@ -724,6 +736,24 @@ class Backend(QObject):
         self.save_settings()
 
     # ERPNext
+
+    @Slot(bool)
+    def useERPNext(self, on: bool) -> None:
+        """Sell with the POS Profile, or with the shop's own payment modes, taxes and currency."""
+        s = self.settings
+        if problem := "Wait until ERPNext has finished." if self._busy else self._sale_open():
+            self.message.emit("bad", problem)
+            self.settingsChanged.emit()  # puts the switch back
+            return
+        if not on and not s.shop_symbol:
+            s.shop_symbol = self._profile.get("symbol", "")[:4]
+        s.use_erpnext = on
+        self.reload_catalog()
+        self.save_settings()
+        self._data.reload()
+        self._sales.reload()
+        self._pay.changed.emit()
+        self._kitchen.changed.emit()
 
     @Property(str, notify=busyChanged)
     def busy(self):
@@ -779,7 +809,7 @@ class Backend(QObject):
     @Slot(str, str, str)
     def connectSite(self, url: str, key: str, secret: str) -> None:
         s = self.settings
-        s.site_url, s.api_key = url.strip().rstrip("/"), key.strip()
+        s.site_url, s.api_key = site_address(url), key.strip()
         try:
             if secret:
                 s.set_secret(secret.strip())
@@ -802,7 +832,7 @@ class Backend(QObject):
                 self.setProfile(names[0])
             self.profilesChanged.emit()
             if names:
-                self.message.emit("good", "Connected. Choose a POS Profile, then get items.")
+                self.message.emit("good", "Connected. Choose a POS Profile, then press Sync ERPNext.")
             else:
                 self.message.emit("bad", "Connected, but this user can't see any enabled POS Profile.")
 
@@ -817,7 +847,7 @@ class Backend(QObject):
         if problem := self._sale_open():
             self.message.emit("bad", problem)
             return
-        if not s.pos_profile:
+        if not (s.use_erpnext and s.pos_profile):
             self.message.emit("bad", "Connect to ERPNext and choose a POS Profile in Setup first.")
             return
         try:
@@ -842,6 +872,7 @@ class Backend(QObject):
             self.clearCart()
             self.reload_catalog()
             self._data.reload()
+            self._pay.changed.emit()  # payment modes
             self.settingsChanged.emit()
             note = f" {failed} pictures couldn't be downloaded." if failed else ""
             self.message.emit("good", f"{count:,} items ready to sell.{note}")

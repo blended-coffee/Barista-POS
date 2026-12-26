@@ -97,6 +97,8 @@ def receipt(sale: dict, shop: str, footer: str = "", width: int = 42, copy: bool
     if copy:
         rows.append(Row("COPY", bold=True, center=True))
     rows += [Row(sale["receipt_no"], f"{when:%Y-%m-%d %H:%M}"), Row(f"Cashier {sale['cashier']}")]
+    if sale.get("number"):
+        rows.append(Row(f"Order {sale['number']}", size=BIG, bold=True, center=True))
     if sale["order_type"] != "retail":
         place = f"Table {sale['table']}" if sale["order_type"] == "dine_in" else "To Go"
         rows += [Row(" ".join(x for x in (place, sale["customer_name"]) if x)), Row(f"Server {sale['server']}")]

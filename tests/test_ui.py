@@ -3,11 +3,12 @@
 import os
 import threading
 from contextlib import contextmanager
+from decimal import Decimal as D
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QMetaObject, QObject, QPoint, Qt, qInstallMessageHandler
+from PySide6.QtCore import QMetaObject, QObject, QPoint, QPointF, Qt, qInstallMessageHandler
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 
@@ -127,6 +128,9 @@ def wait_idle(backend):
 def test_get_items(ui, monkeypatch):
     backend, _, messages = ui
     backend.demo = False
+    backend.getItems()
+    assert "Connect to ERPNext" in messages.pop()[1]
+    backend.useERPNext(True)
     backend.settings.pos_profile = "Main"
     monkeypatch.setattr(Settings, "get_secret", lambda self: "s")
     monkeypatch.setattr(backend_module, "ERPNextClient", lambda *a: fake_site(lists()))
@@ -144,6 +148,60 @@ def test_get_items(ui, monkeypatch):
     backend.addItem("MUG")
     backend.getItems()
     assert "current sale" in messages[-1][1]
+
+
+def test_use_erpnext_or_not(tmp_path, monkeypatch):
+    from test_hospitality_ui import find
+
+    monkeypatch.setattr(Settings, "get_secret", lambda self: "s")
+    monkeypatch.setattr(backend_module, "ERPNextClient", lambda *a: fake_site(lists()))
+    register(tmp_path, cashier="Ana", shop_taxes=[{"name": "Local tax", "rate": "1", "inclusive": True}])
+    with running(tmp_path, demo=False) as (backend, window, messages):
+        modes = lambda: [m["mode"] for m in backend.pay.modes]  # noqa: E731
+        taxes = lambda: [t["label"] for t in backend.setup["taxes"]]  # noqa: E731
+        shown = lambda text: bool(find(window.contentItem(), text=text))  # noqa: E731
+        own = ["Cash", "Card", "Mobile payment", "Gift certificate"]
+        backend.records.save("modes", None, {"name": "Maya", "type": "General"})
+        assert modes() == [*own, "Maya"] and taxes() == ["Local tax 1%"] and not shown("Sync ERPNext")
+
+        window.setProperty("screen", "setup")
+        QTest.qWait(200)
+        page, toggle = (window.findChild(QObject, n) for n in ("setupScreen", "erpnextToggle"))
+        assert not shown("Connect")
+
+        def flip():
+            page.setProperty("contentY", toggle.mapToItem(page, QPointF(0, 0)).y() + page.property("contentY") - 200)
+            QTest.qWait(150)
+            click(window, toggle)
+            QTest.qWait(100)
+
+        flip()
+        assert toggle.property("checked") and shown("Connect") and shown("Sync ERPNext")
+        assert modes() == [*own, "Maya"]  # nothing was downloaded yet
+        backend.settings.pos_profile = "Main"
+        backend.getItems()
+        wait_idle(backend)
+        assert modes() == ["Cash", "Card"] and taxes() != ["Local tax 1%"] and backend.setup["fromERPNext"]
+
+        backend.addItem("MUG")
+        flip()  # not during a sale: the switch goes back
+        assert "current sale" in messages[-1][1] and toggle.property("checked") and backend.settings.use_erpnext
+        backend.clearCart()
+        flip()
+        assert not toggle.property("checked") and not shown("Sync ERPNext")
+        assert modes() == [*own, "Maya"] and taxes() == ["Local tax 1%"]
+        assert backend.money(D(1), True) == "₱1.00"  # kept from the profile
+        assert backend.profile.get("name") is None and backend.db.item("MUG")
+        flip()
+        assert modes() == ["Cash", "Card"]  # without syncing again
+
+
+def test_connected_before_it_was_a_choice(tmp_path):
+    db = Database(tmp_path / "pos.db")
+    for code, setup in (("A1", '{"site_url": "https://x.test"}'), ("B1", "{}"), ("C1", '{"site_url": "https://x.test", "use_erpnext": false}')):
+        db.conn.execute("INSERT INTO registers (code, name, setup, created_at) VALUES (?, ?, ?, '')", (code, code, setup))
+    assert [r.use_erpnext for r in Settings.registers(db.conn)] == [True, False, False]
+    db.close()
 
 
 def test_light_and_dark(tmp_path):
