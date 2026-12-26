@@ -14,6 +14,7 @@ a = Analysis(
     datas=[
         (str(package / "ui" / "qml"), "barista_pos/ui/qml"),
         (str(package / "ui" / "fonts"), "barista_pos/ui/fonts"),
+        *((str(p), f"barista_pos/change_log/{p.parent.name}") for p in (package / "change_log").glob("v*/*.md")),
         *((str(p), "barista_pos/demo") for p in (package / "demo").glob("*.svg")),
     ],
     # keyring picks the system's password store while running; QtQuick.Dialogs is only named in QML.

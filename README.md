@@ -31,7 +31,7 @@ Open tables are stored on one computer and aren't shared with others.
 
 ## Install on Windows
 
-1. Download [`installers/windows/BaristaPOS-Setup-0.1.0.exe`](installers/windows/BaristaPOS-Setup-0.1.0.exe).
+1. Download [`installers/windows/BaristaPOS-Setup-0.2.0.exe`](installers/windows/BaristaPOS-Setup-0.2.0.exe).
 2. Open it and follow the steps. It needs 64-bit Windows 10 or later, but not Python or an administrator.
 3. Open **Barista POS** from the desktop or the Start menu. **Barista POS Demo** in the Start menu has sample items.
 
@@ -117,6 +117,20 @@ Connect a second display, set the computer to extend rather than mirror, and cho
 shows the same thing in a window you can move, for trying it out. If the display is unplugged the app keeps
 working, and the customer screen returns when it is connected again.
 
+To advertise on it, turn on **Show an advertisement or promo** in Setup and add one or more pictures. The total
+then moves to the top left with the items below it, and the pictures fill the right side, also between sales.
+On an upright screen they are below the items. Several pictures take turns, 8 seconds each.
+
+Make the pictures the size shown in Setup, which depends on the display:
+
+| Display | Best picture size |
+|---|---|
+| 1920 × 1080 | 1114 × 1080 pixels |
+| 1366 × 768 | 792 × 768 pixels |
+| 1080 × 1920, upright | 1080 × 806 pixels |
+
+Other sizes are shown whole, with empty space around them.
+
 ## Scanners
 
 Scanners that type like a keyboard need no setup. For one on a serial port, choose the port in Setup
@@ -135,11 +149,24 @@ uv pip install --python .venv/bin/python -e ".[build]"
 ### Windows installer
 
 This makes the installer in `installers/windows/`, on macOS or Linux. It needs uv, and either NSIS (`makensis`)
-or Docker. The version comes from `pyproject.toml`; change the file name under *Install on Windows* to match.
+or Docker.
 
 ```
 uv run --no-project --python 3.12 --with pefile packaging/windows/build.py
 ```
+
+## Release a version
+
+Changes are listed in the [change log](src/barista_pos/change_log), one file per version. Versions are numbered `major.minor.patch`: raise **patch** for
+fixes and **minor** for new features. Until 1.0.0, a minor version may also change how existing things work.
+
+1. While working, list each change in a file for the next version, such as `src/barista_pos/change_log/v0/v0_3_0.md`.
+   Shop staff read it in the app after they update. It isn't shown before the app has that version.
+2. Set the new number in `src/barista_pos/__init__.py`. The app, the package and the installer all use it.
+3. Put the date in the file.
+4. Change the file name under *Install on Windows* above.
+5. Run the tests, which check that these agree, then make the Windows installer.
+6. Commit, then tag it: `git tag -a v0.2.0 -m "Barista POS 0.2.0"` and `git push origin main v0.2.0`.
 
 ## Test
 

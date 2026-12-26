@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "barista-pos"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Offline desktop point of sale that exchanges items and sales with ERPNext"
 requires-python = ">=3.11"
 license = "MIT"
@@ -18,11 +18,14 @@ build = ["pyinstaller>=6.10"]
 [project.scripts]
 barista-pos = "barista_pos.app:main"
 
+[tool.setuptools.dynamic]
+version = { attr = "barista_pos.__version__" }
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-barista_pos = ["ui/qml/*", "ui/fonts/*", "demo/*"]
+barista_pos = ["ui/qml/*", "ui/fonts/*", "demo/*", "change_log/*/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

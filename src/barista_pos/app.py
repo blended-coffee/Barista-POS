@@ -9,6 +9,7 @@ from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
 
+from . import __version__
 from .config import data_dir
 from .ui.backend import Backend
 
@@ -23,6 +24,7 @@ def build(folder: Path, demo: bool = False):
     if QQuickStyle.name() != "Basic":  # it can only be set before the first window
         QQuickStyle.setStyle("Basic")
     app.setApplicationName("Barista POS")
+    app.setApplicationVersion(__version__)
     for font in sorted((UI / "fonts").glob("*.ttf")):
         QFontDatabase.addApplicationFont(str(font))
     app.setFont(QFont("Inter"))
@@ -67,6 +69,7 @@ def close(app, backend, engine) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="barista-pos")
+    parser.add_argument("--version", action="version", version=f"Barista POS {__version__}")
     parser.add_argument("--demo", action="store_true", help="try the app with sample items, kept apart from your own data")
     parser.add_argument("--reset-demo", action="store_true", help="start the demo again from nothing")
     args = parser.parse_args()
