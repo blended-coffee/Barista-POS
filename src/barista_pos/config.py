@@ -70,6 +70,8 @@ class Settings:
     scanner_port: str = ""  # empty for a scanner that types like a keyboard
     submit_invoices: bool = False
     customer_screen: str = ""  # a screen's name, or "window"
+    promo: bool = False  # show the pictures below beside the sale on the customer screen
+    promo_images: list[str] = field(default_factory=list)
 
     @property
     def registered(self) -> bool:

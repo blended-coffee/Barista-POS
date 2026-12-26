@@ -110,6 +110,7 @@ ApplicationWindow {
                 visible: window.screen === "setup"
                 Layout.fillWidth: true; Layout.fillHeight: true
                 onDone: window.screen = "home"
+                onWhatsNew: whatsNew.showAll()
                 onOpenData: kind => { window.screen = "data"; dataScreen.show(kind) }
             }
         }
@@ -192,9 +193,16 @@ ApplicationWindow {
             Label { id: wrongPin; visible: text !== ""; color: Theme.bad }
         }
     }
+    WhatsNew { id: whatsNew; objectName: "whatsNew" }
+    // After an update, once the cashier is known. A payment that was interrupted goes first; then it waits for the next time.
+    function tellNews() { if (registered && !needsCashier && !backend.pay.state.active && !backend.pay.state.done) whatsNew.showUpdate() }
     PayDialog { id: payDialog; objectName: "payDialog" }
     // After choosing a register, and again if the current cashier is deactivated on the Data screen.
     readonly property bool needsCashier: registered && !backend.setup.signedIn
-    onNeedsCashierChanged: needsCashier ? cashierDialog.open() : cashierDialog.close()
+    onNeedsCashierChanged: {
+        if (needsCashier) { cashierDialog.open(); return }
+        cashierDialog.close()
+        if (registered) Qt.callLater(tellNews)
+    }
     onRegisteredChanged: if (registered) screen = "home"
 }

@@ -9,7 +9,6 @@ import hashlib
 import re
 import shutil
 import subprocess
-import tomllib
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -132,7 +131,10 @@ def pack(version: str) -> Path:
 
 
 def main() -> None:
-    project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
+    version = re.search(r'__version__ = "(.+?)"', (root / "src/barista_pos/__init__.py").read_text())[1]
+    notes = root / "src/barista_pos/change_log" / f"v{version.split('.')[0]}" / f"v{version.replace('.', '_')}.md"
+    if not notes.exists():
+        raise SystemExit(f"Write {notes.relative_to(root)} first.")
     shutil.rmtree(bundle, ignore_errors=True)
     bundle.mkdir(parents=True)
     add_python()
@@ -141,7 +143,8 @@ def main() -> None:
                     ignore=shutil.ignore_patterns("__pycache__"))
     for name in ("BaristaPOS.pyw", "BaristaPOS.ico"):
         shutil.copy2(here / name, bundle)
-    output = pack(project["version"])
+    shutil.copy2(root / "LICENSE", bundle / "LICENSE.txt")
+    output = pack(version)
     print(f"{output.relative_to(root)}: {output.stat().st_size / 1e6:.0f} MB")
 
 

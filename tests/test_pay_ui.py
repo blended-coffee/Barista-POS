@@ -8,9 +8,11 @@ from decimal import Decimal as D
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QObject, Qt, QUrl
+from PySide6.QtCore import QObject, QPointF, Qt, QUrl
+from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 
+from barista_pos.config import Settings
 from barista_pos.core.records import Records
 from barista_pos.db import Database
 from barista_pos.hardware.terminal import Result, Simulator
@@ -398,6 +400,61 @@ def test_customer_screen(tmp_path, paper):
         customer.close()
         QTest.qWait(30)
         assert backend.settings.customer_screen == "" and not customer.isVisible() and window.isVisible()
+
+
+def picture(path, color, size=(600, 700)):
+    image = QImage(*size, QImage.Format_RGB32)
+    image.fill(QColor(color))
+    assert image.save(str(path))
+    return QUrl.fromLocalFile(str(path))
+
+
+def test_promo_on_the_customer_screen(tmp_path, paper):
+    red, blue = picture(tmp_path / "red.png", "#ff0000"), picture(tmp_path / "blue.png", "#0000ff", (1200, 300))
+    with shop(tmp_path, shop_symbol="₱", customer_screen="window") as (backend, window, messages):
+        customer = window.findChild(QObject, "customerScreen")
+        board, totals, lines = (customer.findChild(QObject, n) for n in ("customerPromo", "customerTotals", "customerLines"))
+        spot = lambda item: item.mapToScene(QPointF(0, 0))  # noqa: E731
+        middle = lambda: customer.grabWindow().pixelColor(  # noqa: E731
+            int(spot(board).x() + board.width() / 2), int(spot(board).y() + board.height() / 2)).name()
+        scan(window, "4800000000001")
+        press(window, "Setup")
+        toggle = window.findChild(QObject, "promoToggle")
+        reveal(window, toggle)
+        press(window, "Show an advertisement or promo")
+        assert backend.settings.promo and not board.isVisible()  # there is no picture yet
+        assert spot(totals).x() > spot(lines).x()
+        assert window.findChild(QObject, "promoSize").property("text") == "Best picture size: 1114 × 1080 pixels"
+
+        backend.addPromo(QUrl.fromLocalFile(str(tmp_path / "pos.db")))
+        assert "isn't a picture" in messages[-1][1] and backend.promos == []
+        backend.addPromo(red)
+        backend.addPromo(blue)
+        QTest.qWait(800)
+        assert board.isVisible() and middle() == "#ff0000"
+        assert spot(totals).y() + totals.height() <= spot(lines).y()  # the total is above the items
+        assert lines.height() > 50 and spot(lines).x() + lines.width() <= spot(board).x()
+        board.setProperty("at", 1)
+        QTest.qWait(800)
+        assert middle() == "#0000ff"
+        shot = customer.grabWindow()  # a wide picture is shown whole: to both sides, with space above
+        left, right, half = int(spot(board).x()) + 3, shot.width() - 3, shot.height() // 2
+        assert {shot.pixelColor(x, half).name() for x in (left, right)} == {"#0000ff"}
+        assert shot.pixelColor((left + right) // 2, 2).name() != "#0000ff"
+
+        customer.resize(600, 1024)
+        QTest.qWait(50)
+        assert spot(lines).y() + lines.height() <= spot(board).y() and lines.height() > 50
+
+        kept = Settings.registers(backend.db.conn)[0]
+        assert kept.promo and len(kept.promo_images) == 2
+        gone = QUrl(backend.promos[1]["url"]).toLocalFile()
+        backend.removePromo(backend.promos[1]["id"])
+        QTest.qWait(800)
+        assert middle() == "#ff0000" and not Path(gone).exists() and (tmp_path / "blue.png").exists()
+        backend.setOption("promo", False)
+        QTest.qWait(50)
+        assert not board.isVisible() and len(backend.promos) == 1  # kept for next time
 
 
 TWO_SCREENS = """

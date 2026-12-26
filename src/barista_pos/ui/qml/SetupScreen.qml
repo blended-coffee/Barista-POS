@@ -1,11 +1,13 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import "."
 
 Flickable {
     id: page
     signal done()
+    signal whatsNew()
     signal openData(string kind)
     readonly property bool hospitality: backend.setup.industry === "hospitality"
     contentHeight: cards.height + 40
@@ -118,6 +120,12 @@ Flickable {
             heading: "Customer screen"
             readonly property string chosen: backend.setup.customerScreen
             readonly property var others: Qt.application.screens.filter(s => s.virtualX !== Screen.virtualX || s.virtualY !== Screen.virtualY)
+            // The part of the customer screen that a promo fills, in pixels. Until a screen is chosen, that of a common one.
+            readonly property string promoSize: {
+                const s = others.find(s => s.name === chosen)
+                const w = s ? s.width * s.devicePixelRatio : 1920, h = s ? s.height * s.devicePixelRatio : 1080
+                return w > h ? Math.round(w * 0.58) + " × " + Math.round(h) : Math.round(w) + " × " + Math.round(h * 0.42)
+            }
             readonly property bool missing: chosen !== "" && chosen !== "window" && !others.some(s => s.name === chosen)
             Label { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; text: "Shows customers their items, the total and their change." }
             Flow {
@@ -141,6 +149,40 @@ Flickable {
                 color: second.missing ? Theme.bad : Theme.muted
                 text: second.missing ? second.chosen + " isn't connected, or the register is on it. The customer screen opens when it is available."
                     : "No second screen is connected. Connect one and set the computer to extend its display, not mirror it."
+            }
+            Toggle { objectName: "promoToggle"; text: "Show an advertisement or promo"; checked: backend.setup.promo; onToggled: backend.setOption("promo", checked) }
+            Flow {
+                visible: backend.setup.promo && backend.promos.length > 0
+                Layout.fillWidth: true
+                spacing: 12
+                Repeater {
+                    model: backend.promos
+                    Column {
+                        required property var modelData
+                        required property int index
+                        spacing: 4
+                        Rectangle {
+                            width: 136; height: 136; radius: 12
+                            color: Theme.raised
+                            Image { anchors { fill: parent; margins: 6 } source: parent.parent.modelData.url; asynchronous: true; autoTransform: true; fillMode: Image.PreserveAspectFit; sourceSize: Qt.size(272, 272) }
+                        }
+                        PosButton { width: 136; text: "Remove"; plain: true; Accessible.name: "Remove picture " + (parent.index + 1); onClicked: backend.removePromo(parent.modelData.id) }
+                    }
+                }
+            }
+            PosButton { visible: backend.setup.promo; text: "Add pictures"; onClicked: promoFiles.open() }
+            Label { objectName: "promoSize"; visible: backend.setup.promo; Layout.fillWidth: true; text: "Best picture size: " + second.promoSize + " pixels"; font.weight: Font.DemiBold }
+            Label {
+                visible: backend.setup.promo
+                Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.small
+                text: "This size fills the promo space. Other sizes are shown whole, with empty space around them. Use PNG, JPG, WebP or SVG."
+                    + (backend.promos.length > 1 ? " Pictures change every 8 seconds." : "")
+            }
+            FileDialog {
+                id: promoFiles
+                fileMode: FileDialog.OpenFiles
+                nameFilters: ["Pictures (*.png *.jpg *.jpeg *.webp *.svg)"]
+                onAccepted: { for (const file of selectedFiles) backend.addPromo(file) }
             }
         }
 
@@ -321,6 +363,12 @@ Flickable {
             }
             Toggle { Layout.topMargin: 6; text: "Submit invoices when sending sales"; checked: backend.setup.submitInvoices; onToggled: backend.setOption("submit_invoices", checked) }
             Label { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.small; text: "Off: they arrive as drafts for someone to check. On: those whose totals match are submitted." }
+        }
+
+        RowLayout {
+            Layout.alignment: Qt.AlignHCenter
+            Label { text: "Barista POS " + Qt.application.version; color: Theme.muted; font.pixelSize: Theme.small }
+            PosButton { text: "What's new"; plain: true; onClicked: page.whatsNew() }
         }
     }
 }

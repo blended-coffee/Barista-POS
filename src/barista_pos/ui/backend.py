@@ -11,6 +11,8 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QGuiApplication
 
+from .. import __version__
+from ..change_log import changes
 from ..config import Settings, check_register
 from ..core.cart import Cart, CartError
 from ..core.records import RecordError, Records
@@ -32,7 +34,7 @@ from .sales import SalesDesk
 PAGE = 60
 SCHEMES = {"system": Qt.ColorScheme.Unknown, "light": Qt.ColorScheme.Light, "dark": Qt.ColorScheme.Dark}
 # Settings the Setup screen may change directly.
-OPTIONS = ("receipt_auto", "receipt_footer", "drawer", "terminal", "scanner_port", "submit_invoices", "customer_screen")
+OPTIONS = ("receipt_auto", "receipt_footer", "drawer", "terminal", "scanner_port", "submit_invoices", "customer_screen", "promo")
 
 
 def _local_date(utc: str) -> str:
@@ -144,6 +146,7 @@ class Backend(QObject):
     catalogChanged = Signal()
     settingsChanged = Signal()
     darkChanged = Signal()
+    promosChanged = Signal()  # apart from settingsChanged, so other settings don't reload the pictures
     printersChanged = Signal()
     busyChanged = Signal()
     profilesChanged = Signal()
@@ -158,6 +161,8 @@ class Backend(QObject):
         self.db = Database(folder / "pos.db")
         Settings.import_file(self.db.conn, folder)
         self.settings = Settings()  # until a register is chosen
+        if not Settings.registers(self.db.conn):
+            self.newsSeen()  # a new installation has no update to read about
         self._appearance = self.db.meta("appearance") or (
             "dark" if any(r.dark for r in Settings.registers(self.db.conn)) else "system"
         )
@@ -254,6 +259,21 @@ class Backend(QObject):
     @Slot(str, str)
     def search(self, text: str, group: str) -> None:
         self._items.search(text.strip(), group)
+
+    # Change log
+
+    @Slot(result="QVariantList")
+    def changeLog(self):
+        return changes()
+
+    @Slot(result="QVariantList")
+    def news(self):
+        """What changed since someone last read about it here. 0.1.0 didn't keep track yet."""
+        return changes(after=self.db.meta("seen_version") or "0.1.0")
+
+    @Slot()
+    def newsSeen(self) -> None:
+        self.db.set_meta("seen_version", __version__)
 
     # Cart
 
@@ -414,7 +434,7 @@ class Backend(QObject):
             "receiptKind": s.receipt_kind, "receiptTarget": s.receipt_target, "receiptWidth": s.receipt_width,
             "receiptAuto": s.receipt_auto, "receiptFooter": s.receipt_footer, "drawer": s.drawer,
             "terminal": s.terminal, "scannerPort": s.scanner_port, "submitInvoices": s.submit_invoices,
-            "customerScreen": s.customer_screen, "demo": self.demo,
+            "customerScreen": s.customer_screen, "promo": s.promo, "demo": self.demo,
             "fromERPNext": "downloaded_at" in self._profile,
         }
 
@@ -604,6 +624,31 @@ class Backend(QObject):
         if name == "scanner_port":
             self._scanner.open(self.settings.scanner_port)
 
+    @Property("QVariantList", notify=promosChanged)
+    def promos(self):
+        """Pictures for the customer screen, in the order they are shown."""
+        paths = [(image, image_path(self.images, image)) for image in self.settings.promo_images]
+        return [{"id": i, "url": QUrl.fromLocalFile(str(p)).toString()} for i, p in paths if p.exists()]
+
+    @Slot(QUrl)
+    def addPromo(self, url: QUrl) -> None:
+        if image := self._data.addPicture(url):
+            self.settings.promo_images = [*self.settings.promo_images, image]
+            self.save_settings()
+            self.promosChanged.emit()
+
+    @Slot(str)
+    def removePromo(self, image: str) -> None:
+        if image not in self.settings.promo_images:
+            return
+        self.settings.promo_images = [i for i in self.settings.promo_images if i != image]
+        self.save_settings()
+        self.promosChanged.emit()
+        try:
+            image_path(self.images, image).unlink(missing_ok=True)
+        except OSError:
+            pass  # still open somewhere; it is only a leftover copy
+
     @Property("QVariantList", notify=settingsChanged)
     def registers(self):
         return [
@@ -623,6 +668,7 @@ class Backend(QObject):
             self.records.save("cashiers", None, {"name": settings.cashier})
         self.reload_catalog()
         self.settingsChanged.emit()
+        self.promosChanged.emit()
         self.profilesChanged.emit()
 
     @Slot(int)

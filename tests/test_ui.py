@@ -11,6 +11,7 @@ from PySide6.QtCore import QMetaObject, QObject, QPoint, Qt, qInstallMessageHand
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 
+from barista_pos import __version__
 from barista_pos.app import build, close
 from barista_pos.config import Settings
 from barista_pos.db import Database
@@ -21,6 +22,7 @@ from test_erpnext import fake_site, lists
 def register(folder, **setup):
     db = Database(folder / "pos.db")
     Settings(register_name="Front", **setup).create(db.conn)
+    db.set_meta("seen_version", __version__)  # or the news of an update would be in the way
     db.close()
 
 

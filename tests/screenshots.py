@@ -37,6 +37,7 @@ with tempfile.TemporaryDirectory() as tmp:
     backend.selectRegister(1)
     backend.setCashier("Ana")
     QMetaObject.invokeMethod(window.findChild(QObject, "cashierDialog"), "close")
+    news = window.findChild(QObject, "whatsNew")
 
     def shot(name):
         QTest.qWait(500)
@@ -55,6 +56,9 @@ with tempfile.TemporaryDirectory() as tmp:
         shot(f"{name}-small")
         window.resize(1366, 820)
 
+    shot("whats-new")  # as after an update from 0.1.0
+    QMetaObject.invokeMethod(news, "close")
+    QTest.qWait(300)
     backend.setShop("Demo Shop", "₱")
     for code in ("MUG-WHT", "BNS-HSE", "MUG-WHT", "EQP-FLT"):
         backend.addItem(code)
