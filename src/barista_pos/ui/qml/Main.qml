@@ -75,7 +75,7 @@ ApplicationWindow {
                     }
                     PosButton { visible: !window.hospitality && window.screen !== "home"; text: "Sale"; plain: true; onClicked: window.screen = "home" }
                     PosButton { text: "Orders"; plain: true; onClicked: window.screen = "orders" }
-                    PosButton { text: "Get items"; plain: true; enabled: backend.busy === ""; onClicked: backend.getItems() }
+                    PosButton { visible: backend.setup.useERPNext; text: "Sync ERPNext"; plain: true; enabled: backend.busy === ""; onClicked: backend.getItems() }
                     PosButton { text: "Data"; plain: true; onClicked: window.screen = "data" }
                     PosButton { text: "Setup"; plain: true; onClicked: window.screen = "setup" }
                     ThemeToggle {}

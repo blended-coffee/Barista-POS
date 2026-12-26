@@ -80,7 +80,7 @@ class Pay(QObject):
 
     @Property("QVariantList", notify=changed)
     def modes(self):
-        return [{"mode": m["mode"], "type": m["type"], "cash": m["type"] == "Cash", "bank": m["type"] == "Bank"} for m in self.b.db.payment_modes()]
+        return [{"mode": m["mode"], "type": m["type"], "cash": m["type"] == "Cash", "bank": m["type"] == "Bank"} for m in self.b.payment_modes()]
 
     def _title(self) -> str:
         return self.b.customer if self.order.order_type == RETAIL else self.b.floor._title(self.order)
@@ -183,7 +183,7 @@ class Pay(QObject):
     @Slot(str, str, str, result=str)
     def take(self, mode: str, text: str, reference: str) -> str:
         """Cash, or a payment made elsewhere and confirmed by its reference."""
-        kind = next((m["type"] for m in self.b.db.payment_modes() if m["mode"] == mode), None)
+        kind = next((m["type"] for m in self.b.payment_modes() if m["mode"] == mode), None)
         if not self._ready() or kind is None:
             return ""
         amount = self._amount(text)
@@ -279,6 +279,7 @@ class Pay(QObject):
         names = {
             "register": s.register, "register_name": s.register_name, "cashier": s.cashier,
             "table": b.floor._name("dining_tables", order.table_id), "server": b.floor._name("servers", order.server_id),
+            "number": self.orders.number(order.id),
         }
         kitchen = kitchen_changes(self.cart) if order.order_type != RETAIL else []
         try:

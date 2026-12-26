@@ -73,6 +73,11 @@ RowLayout {
             }
             PosButton { text: "Add " + screen.spec.one; primary: !screen.editing; onClicked: screen.edit("") }
         }
+        Label {
+            visible: screen.kind === "modes" && backend.setup.fromERPNext
+            Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
+            text: "Sales use the payment methods of your POS Profile. Local ones are used when ERPNext is off in Setup."
+        }
         ListView {
             id: list
             Layout.fillWidth: true
@@ -131,7 +136,7 @@ RowLayout {
                 Label { Layout.fillWidth: true; text: (screen.recordId ? "Edit " : "Add ") + screen.spec.one; font.pixelSize: Theme.title; font.weight: Font.DemiBold }
                 PosButton { text: "Close"; plain: true; onClicked: screen.editing = false }
             }
-            Label { visible: screen.locked; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; text: "This comes from ERPNext. Change it there, then get items again." }
+            Label { visible: screen.locked; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; text: "This comes from ERPNext. Change it there, then press Sync ERPNext." }
             Flickable {
                 Layout.fillWidth: true
                 Layout.fillHeight: true

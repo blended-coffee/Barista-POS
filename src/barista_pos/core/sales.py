@@ -26,7 +26,7 @@ def quick_cash(due: Decimal) -> list[Decimal]:
 def build_sale(order: Order, cart: Cart, payments: list[dict], names: dict, profile: dict) -> dict:
     """Everything about the sale as plain JSON values, so later changes to data can't alter it.
 
-    `names` holds register, register_name, cashier, table and server.
+    `names` holds register, register_name, cashier, table, server and number.
     """
     t = cart.totals()
     # Cash is given back. What is left on a gift certificate isn't.
@@ -155,7 +155,10 @@ class SalesStore:
     # Finding
 
     def _where(self, f: dict) -> tuple[str, list]:
-        """Filters: from and to (local dates), text, register, cashier, server, order_type, mode, sent."""
+        """Filters: from and to (local dates), text, register, cashier, server, order_type, mode, sent.
+
+        sent is yes, no, or open for those not sent and those whose invoice may still be a draft.
+        """
         where, args = ["o.status = 'paid'"], []
 
         def day(d: date) -> str:
@@ -175,7 +178,7 @@ class SalesStore:
             where.append("EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.id AND p.mode = ?)")
             args.append(f["mode"])
         if f.get("sent"):
-            where.append("o.erpnext_name <> ''" if f["sent"] == "yes" else "o.erpnext_name = ''")
+            where.append({"yes": "o.erpnext_name <> ''", "no": "o.erpnext_name = ''", "open": "o.erpnext_done = 0"}[f["sent"]])
         if f.get("text"):
             where.append("(instr(lower(o.receipt_no), lower(?)) OR instr(lower(o.customer_name), lower(?)))")
             args += [f["text"]] * 2
@@ -202,7 +205,7 @@ class SalesStore:
 
     def summary(self, filters: dict) -> dict:
         where, args = self._where(filters)
-        rows = self.conn.execute(f"SELECT o.total, o.erpnext_name FROM orders o WHERE {where}", args).fetchall()
+        rows = self.conn.execute(f"SELECT o.total, o.erpnext_name, o.erpnext_done FROM orders o WHERE {where}", args).fetchall()
         modes: dict[str, Decimal] = {}
         for r in self.conn.execute(
             f"SELECT p.mode, p.amount FROM payments p JOIN orders o ON o.id = p.order_id WHERE {where}", args
@@ -211,6 +214,7 @@ class SalesStore:
         return {
             "count": len(rows), "total": sum((Decimal(r["total"]) for r in rows), ZERO),
             "unsent": sum(not r["erpnext_name"] for r in rows), "modes": modes,
+            "drafts": sum(bool(r["erpnext_name"]) and not r["erpnext_done"] for r in rows),
         }
 
     def values(self, key: str) -> list[str]:
@@ -237,11 +241,12 @@ class SalesStore:
                 [(note, i) for i in order_ids],
             )
 
-    def sent(self, order_id: int, erpnext_name: str, note: str = "") -> None:
+    def sent(self, order_id: int, erpnext_name: str, note: str = "", done: bool = False) -> None:
+        """`done` once its invoice needs nothing more."""
         with self.conn:
             self.conn.execute(
-                "UPDATE orders SET erpnext_name = ?, send_started_at = NULL, send_note = ? WHERE id = ?",
-                (erpnext_name, note, order_id),
+                "UPDATE orders SET erpnext_name = ?, send_started_at = NULL, send_note = ?, erpnext_done = ? WHERE id = ?",
+                (erpnext_name, note, done, order_id),
             )
 
 

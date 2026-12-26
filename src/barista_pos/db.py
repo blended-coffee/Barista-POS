@@ -116,6 +116,34 @@ CREATE INDEX payments_reference ON payments (reference) WHERE type = 'Gift';
 -- Only the one added above: a mode from ERPNext has to keep the name it has there.
 UPDATE OR IGNORE modes SET name = 'Mobile payment' WHERE name = 'GCash' AND type = 'General' AND source = 'local';
 """,
+    """
+-- What barista_app has yet to be told about the kitchen's orders, oldest first.
+CREATE TABLE kitchen_outbox (
+    id INTEGER PRIMARY KEY, request_id TEXT NOT NULL UNIQUE,
+    register_id INTEGER REFERENCES registers (id), body TEXT NOT NULL
+);
+-- The short number barista_app gives the customer.
+ALTER TABLE orders ADD COLUMN number TEXT NOT NULL DEFAULT '';
+""",
+    """
+-- Whether its invoice needs nothing more: submitted, or cancelled or removed in ERPNext.
+ALTER TABLE orders ADD COLUMN erpnext_done INTEGER NOT NULL DEFAULT 0;
+""",
+    """
+-- A mode can be the shop's own, offered by the POS Profile, or both. Which are used depends on whether the
+-- register uses ERPNext, so neither may overwrite the other.
+ALTER TABLE modes ADD COLUMN local INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE modes ADD COLUMN profile_position INTEGER;  -- NULL if the profile doesn't offer it
+UPDATE modes SET profile_position = position WHERE source = 'erpnext' AND active = 1;
+INSERT OR IGNORE INTO modes (name, type) SELECT v.column1, v.column2
+    FROM (VALUES ('Cash', 'Cash'), ('Card', 'Bank'), ('Mobile payment', 'General'), ('Gift certificate', 'Gift')) v
+    WHERE NOT EXISTS (SELECT 1 FROM modes WHERE source = 'local');
+UPDATE modes SET local = 0 WHERE source = 'erpnext' AND name NOT IN ('Cash', 'Card', 'Mobile payment', 'Gift certificate');
+UPDATE modes SET position = CASE lower(name) WHEN 'cash' THEN 0 WHEN 'card' THEN 1 WHEN 'mobile payment' THEN 2 ELSE 3 END
+    WHERE name IN ('Cash', 'Card', 'Mobile payment', 'Gift certificate');
+-- Getting items used to switch these off.
+UPDATE modes SET active = 1 WHERE local = 1 AND EXISTS (SELECT 1 FROM modes WHERE source = 'erpnext');
+""",
 ]
 
 ITEM_COLUMNS = "item_code, name, item_group, uom, rate, image, tax_rates, tracked"
@@ -193,8 +221,8 @@ class Database:
             self._set_meta("profile", catalog["profile"])
 
     def _replace_modes(self, modes: list[dict]) -> None:
-        """Offer the POS Profile's modes. The others stay as records, switched off."""
-        self.conn.execute("UPDATE modes SET active = 0, is_default = 0")
+        """Note which modes the POS Profile offers. The shop's own stay as they are."""
+        self.conn.execute("UPDATE modes SET profile_position = NULL, is_default = 0")
         for position, m in enumerate(modes):
             old = self.conn.execute("SELECT type FROM modes WHERE name = ?", (m["mode"],)).fetchone()
             kind = m["type"] if m["type"] in ("Cash", "Bank") else "General"
@@ -203,9 +231,9 @@ class Database:
             elif not old and kind != "Cash" and re.search(r"\bgift\b|\bGC\b", m["mode"], re.I):
                 kind = "Gift"
             self.conn.execute(
-                "INSERT INTO modes (name, type, source, is_default, position) VALUES (?, ?, 'erpnext', ?, ?) "
+                "INSERT INTO modes (name, type, source, is_default, profile_position, local) VALUES (?, ?, 'erpnext', ?, ?, 0) "
                 "ON CONFLICT (name) DO UPDATE SET name = excluded.name, type = excluded.type, source = 'erpnext', "
-                "active = 1, is_default = excluded.is_default, position = excluded.position",
+                "active = 1, is_default = excluded.is_default, profile_position = excluded.profile_position",
                 (m["mode"], kind, m["is_default"], position),
             )
 
@@ -223,10 +251,16 @@ class Database:
     def profile(self) -> dict | None:
         return self.meta("profile")
 
-    def payment_modes(self) -> list[dict]:
-        return [dict(r) for r in self.conn.execute(
-            "SELECT name AS mode, type, is_default, source FROM modes WHERE active = 1 ORDER BY position, name COLLATE NOCASE"
-        )]
+    def payment_modes(self, from_profile: bool = False) -> list[dict]:
+        """The shop's own, or those of the POS Profile once it has been downloaded."""
+        found = []
+        for column, order in (("profile_position IS NOT NULL", "profile_position"), ("local = 1", "position")):
+            if not found and (from_profile or column == "local = 1"):
+                found = [dict(r) for r in self.conn.execute(
+                    f"SELECT name AS mode, type, is_default, source FROM modes WHERE active = 1 AND {column} "
+                    f"ORDER BY {order}, name COLLATE NOCASE"
+                )]
+        return found
 
     def groups(self) -> list[str]:
         rows = self.conn.execute(f"SELECT DISTINCT item_group FROM items WHERE {SELLABLE} ORDER BY item_group COLLATE NOCASE")

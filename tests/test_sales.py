@@ -31,6 +31,9 @@ PROFILE = {
 MUG = {"item_code": "MUG", "name": "Mug", "uom": "Nos", "rate": D("125.50"), "tax_rates": {}, "tracked": False}
 
 
+NONE = dict.fromkeys(("sent", "held", "refused", "different", "submitted", "drafts", "gone"), 0)
+
+
 @pytest.fixture
 def shop(tmp_path):
     db = Database(tmp_path / "pos.db")
@@ -152,7 +155,9 @@ class Site:
         self.invoices, self.batches, self.submitted = [], [], []
         self.refuse = lambda doc: False
         self.after_insert = lambda: None
-        self.extra = 0
+        self.extra, self.short = 0, False
+        self.saved, self.locked = [], False
+        self.walk_in = None  # barista_app isn't installed
 
     def client(self):
         return ERPNextClient("https://shop.test", "k", "s", httpx.MockTransport(self.handle))
@@ -160,6 +165,10 @@ class Site:
     def handle(self, request):
         method = request.url.path.rsplit(".", 1)[-1]
         reply = lambda message: httpx.Response(200, json={"message": message})  # noqa: E731
+        if method == "get_versions":
+            return reply({"erpnext": {}} if self.walk_in is None else {"erpnext": {}, "barista_app": {}})
+        if method == "info":
+            return reply({"api_version": 1, "pos_profiles": ["Main"], "walk_in_customer": self.walk_in})
         if method == "insert_many":
             assert request.method == "POST"
             docs = json.loads(request.content)["docs"]
@@ -176,6 +185,22 @@ class Site:
         if method.endswith("submit_cancel_or_update_docs"):
             self.submitted += json.loads(request.content)["docnames"]
             return reply(self.submitted[:1])
+        if method == "submit_invoice":
+            doc = next(d for d in self.invoices if d["name"] == json.loads(request.content)["name"])
+            if self.short:
+                return httpx.Response(417, json={"_server_messages": json.dumps([json.dumps({"message": "<b>1</b> Mug needed"})])})
+            doc["docstatus"] = 1
+            self.submitted.append(doc["name"])
+            return reply({"api_version": 1, "name": doc["name"], "submitted": True})
+        if method == "get":
+            return reply(next(d for d in self.invoices if d["name"] == request.url.params["name"]))
+        if method == "save":
+            if self.locked:
+                return httpx.Response(417, json={"_server_messages": json.dumps([json.dumps({"message": "Changed by Jo"})])})
+            doc = json.loads(request.content)["doc"]
+            self.saved.append(doc["name"])
+            next(d for d in self.invoices if d["name"] == doc["name"]).update(doc)
+            return reply(doc)
         filters = {f[0]: f for f in json.loads(request.url.params["filters"])}
         rows = self.invoices
         if "name" in filters:
@@ -203,7 +228,9 @@ def test_invoice_fields(shop):
     doc = invoice(sale, PROFILE)
     assert (doc["is_pos"], doc["set_posting_time"], doc["posting_date"]) == (1, 1, date.today().isoformat())
     assert [p["amount"] for p in doc["payments"]] == [51.0, 200.0]  # what was kept, without the change
-    assert doc["items"] == [{"item_code": "MUG", "qty": 2.0, "uom": "Nos", "rate": 125.5, "price_list_rate": 125.5}]
+    assert doc["items"] == [{
+        "item_code": "MUG", "qty": 2.0, "uom": "Nos", "rate": 125.5, "price_list_rate": 125.5, "allow_zero_valuation_rate": 1,
+    }]
     assert "is_created_using_pos" not in doc
 
 
@@ -212,7 +239,7 @@ def test_send_once(shop, monkeypatch):
     site = Site()
     for _ in range(5):
         sell(shop)
-    assert push_all(shop, site) == {"sent": 5, "held": 0, "refused": 0, "different": 0}
+    assert push_all(shop, site) == {**NONE, "sent": 5, "held": 0, "refused": 0, "different": 0}
     assert site.batches == [2, 2, 1] and site.submitted == []
     assert push_all(shop, site)["sent"] == 0 and len(site.invoices) == 5
     assert [s["erpnext_name"] for s in shop[1].find({})] == [f"SINV-{n}" for n in (5, 4, 3, 2, 1)]
@@ -223,7 +250,7 @@ def test_one_bad_sale_does_not_stop_the_rest(shop):
     for _ in range(3):
         sell(shop)
     site.refuse = lambda d: d["remarks"].startswith("REG1-000002")
-    assert push_all(shop, site) == {"sent": 2, "held": 0, "refused": 1, "different": 0}
+    assert push_all(shop, site) == {**NONE, "sent": 2, "held": 0, "refused": 1, "different": 0}
     [left] = shop[1].find({"sent": "no"})
     assert (left["receipt_no"], left["send_note"]) == ("REG1-000002", "Stock is short")
     site.refuse = lambda d: False
@@ -287,6 +314,19 @@ def test_held_back(shop):
     assert push_all(shop, site)["sent"] == 1 and site.invoices[-1]["customer"] == "Walk-in"
 
 
+def test_walk_in_customer(shop):
+    """For sales made while the POS Profile had no customer."""
+    site, nobody = Site(), {**PROFILE, "customer": ""}
+    sell(shop, profile=nobody)
+    for site.walk_in in (None, ""):
+        assert push_all(shop, site, profile=nobody)["held"] == 1 and site.batches == []
+        assert "has no customer" in shop[1].find({})[0]["send_note"]
+    site.walk_in = "CUST-1"
+    sell(shop)  # this one was sold to the profile's customer, and stays so
+    assert push_all(shop, site, profile=nobody)["sent"] == 2
+    assert [i["customer"] for i in site.invoices] == ["CUST-1", "Walk-in"]
+
+
 def test_same_code_on_two_computers(shop):
     site = Site()
     sell(shop)
@@ -301,13 +341,79 @@ def test_submit_only_matching_totals(shop):
     site = Site()
     sell(shop)
     site.extra = 1
-    assert push_all(shop, site, submit=True) == {"sent": 1, "held": 0, "refused": 0, "different": 1}
+    assert push_all(shop, site, submit=True) == {**NONE, "sent": 1, "different": 1}
     assert site.submitted == [] and "252.00, not 251.00" in shop[1].find({})[0]["send_note"]
     site.extra = 0
     sell(shop), sell(shop)
-    assert push_all(shop, site, submit=True)["refused"] == 1  # the site says the first one failed
+    assert push_all(shop, site, submit=True)["drafts"] == 1  # the site says the first one failed
     assert site.submitted == ["SINV-2", "SINV-3"]
     assert ["couldn't be submitted" in s["send_note"] for s in shop[1].find({})[:2]] == [False, True]
+
+
+def test_submitted_by_barista_app(shop):
+    site, store = Site(), shop[1]
+    site.walk_in, site.short = "", True
+    again = lambda: store.find({"sent": "open"})[::-1]  # noqa: E731
+
+    def push(submit=True):
+        with site.client() as client:
+            return send_sales(client, store, again(), PROFILE, {"MUG"}, {"Cash"}, submit)
+
+    sell(shop)
+    assert push(submit=False) == {**NONE, "sent": 1} and store.summary({})["drafts"] == 1
+    sell(shop)
+    assert push() == {**NONE, "sent": 1, "drafts": 2}
+    assert store.find({})[0]["send_note"] == "SINV-2 is still a draft. 1 Mug needed"
+    site.short = False
+    assert push() == {**NONE, "submitted": 2} and len(site.invoices) == 2
+    assert [s["send_note"] for s in store.find({})] == ["", ""] and again() == [] and store.summary({})["drafts"] == 0
+    # Dealt with in ERPNext in the meantime: noted once, never sent again.
+    for _ in range(3):
+        sell(shop)
+    push(submit=False)
+    site.invoices[2]["docstatus"], site.invoices[3]["docstatus"] = 1, 2
+    del site.invoices[4]
+    assert push() == {**NONE, "gone": 2} and again() == [] and len(site.submitted) == 2
+    assert [s["send_note"][:18] for s in store.find({})[:3]] == ["SINV-5 was removed", "SINV-4 was cancell", ""]
+
+
+@pytest.mark.parametrize("walk_in", [None, "Walk-in Customer"])  # without and with barista_app
+def test_resend_updates_failed_drafts(shop, walk_in):
+    site = Site()
+    site.walk_in = walk_in
+    sell(shop), sell(shop)
+    push_all(shop, site)
+    old, current = site.invoices
+    old["items"][0]["allow_zero_valuation_rate"] = 0  # sent by an earlier version
+    old["set_warehouse"] = "Corrected by hand"
+
+    def again():
+        with site.client() as client:
+            return send_sales(client, shop[1], shop[1].find({})[::-1], PROFILE, {"MUG"}, {"Cash"}, submit=True)
+
+    site.locked = True
+    assert again()["drafts"] >= 1 and old["name"] not in site.submitted
+    assert "couldn't be updated. Changed by Jo" in shop[1].find({})[-1]["send_note"]
+    site.locked = False
+    again()
+    assert site.saved == [old["name"]] and old["name"] in site.submitted
+    assert old["items"][0]["allow_zero_valuation_rate"] == 1 and old["set_warehouse"] == "Corrected by hand"
+
+
+def test_connection_lost_while_submitting(shop):
+    site, store, real = Site(), shop[1], Site.handle
+    site.walk_in = ""
+
+    def broken(request):
+        if request.url.path.endswith("submit_invoice") and site.submitted:
+            raise httpx.ConnectError("no route")
+        return real(site, request)
+
+    site.handle = broken
+    sell(shop), sell(shop)
+    with pytest.raises(ERPNextError, match="still drafts"):
+        push_all(shop, site, submit=True)
+    assert store.summary({})["drafts"] == 1 and store.summary({})["unsent"] == 0
 
 
 def test_payment_mode_records(shop):
@@ -325,7 +431,7 @@ def test_payment_mode_records(shop):
              {"mode": "GC", "type": "General", "is_default": 0}, {"mode": "Voucher", "type": "General", "is_default": 0}]
     catalog = {"items": [], "barcodes": [], "payment_modes": modes, "profile": PROFILE}
     db.replace_catalog(catalog)
-    kinds = lambda: {m["mode"]: m["type"] for m in db.payment_modes()}  # noqa: E731
+    kinds = lambda: {m["mode"]: m["type"] for m in db.payment_modes(True)}  # noqa: E731
     assert kinds() == {"Cash": "Cash", "mobile payment": "General", "GC": "Gift", "Voucher": "General"}
     ids = {r["name"]: r["id"] for r in rec.rows("modes")}
     rec.save("modes", ids["Voucher"], {"name": "Voucher", "type": "Gift"})
@@ -333,11 +439,22 @@ def test_payment_mode_records(shop):
     assert kinds()["Voucher"] == "Gift"
     with pytest.raises(RecordError, match="from ERPNext"):
         rec.save("modes", ids["Voucher"], {"name": "X", "type": "Gift"})
-    rec.set_active("modes", maya, True)
-    for name in ("Cash", "mobile payment", "GC", "Voucher"):
+    # The shop's own are still there for when ERPNext is off, without those only ERPNext has.
+    own = lambda: [m["mode"] for m in db.payment_modes()]  # noqa: E731
+    assert own() == ["Cash", "Visa", "mobile payment", "Gift certificate", "Maya"]
+    with pytest.raises(RecordError, match="already"):
+        rec.save("modes", None, {"name": "maya", "type": "General"})
+    assert rec.save("modes", None, {"name": "gc", "type": "Gift"}) == ids["GC"] and "GC" in own()
+    db.replace_catalog({**catalog, "payment_modes": modes[:1]})
+    assert list(kinds()) == ["Cash"] and own()[:2] == ["Cash", "Visa"] and "Maya" in own()
+    with pytest.raises(RecordError, match="at least one"):
+        rec.set_active("modes", ids["Cash"], False)  # the profile's only one
+    db.replace_catalog(catalog)
+    for name in ("Cash", "mobile payment", "GC", "Visa", "Gift certificate"):
         rec.set_active("modes", ids[name], False)
     with pytest.raises(RecordError, match="at least one"):
         rec.set_active("modes", maya, False)
+    assert list(kinds()) == ["Voucher"] and own() == ["Maya"]
 
 
 def test_two_cards_and_gift_certificate_reach_erpnext(shop):

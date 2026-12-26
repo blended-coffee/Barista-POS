@@ -57,7 +57,7 @@ def run(folder: Path, demo: bool = False) -> int:
 def close(app, backend, engine) -> None:
     """Take the window down before the backend it is bound to."""
     QThreadPool.globalInstance().waitForDone()
-    for pool in (backend.floor.printers, backend.sales.printers, backend.pay.terminals):
+    for pool in (backend.floor.printers, backend.sales.printers, backend.pay.terminals, backend.kitchen.pool):
         pool.waitForDone()
     app.processEvents()  # let finished tickets and card payments be recorded
     app.removeEventFilter(backend)

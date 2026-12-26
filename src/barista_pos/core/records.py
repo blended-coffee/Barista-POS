@@ -137,7 +137,7 @@ class Records:
                 "ORDER BY t.active DESC, a.position, a.name, t.name COLLATE NOCASE"
             )
         else:
-            extra = {"groups": ", source", "modes": ", source, type AS note"}.get(kind, "")
+            extra = {"groups": ", source", "modes": ", source, local, type AS note"}.get(kind, "")
             sql = (
                 f"SELECT id, name, active{extra} FROM {KINDS[kind]['table']} WHERE name LIKE :t ESCAPE '\\' "
                 f"ORDER BY active DESC{', position' if kind == 'areas' else ''}, name COLLATE NOCASE"
@@ -172,7 +172,7 @@ class Records:
             del values["pin"]
         old = self.get(kind, record_id) if record_id else None
         if old and old["locked"]:
-            raise RecordError(f"This {spec['one']} comes from ERPNext. Change it there, then get items again.")
+            raise RecordError(f"This {spec['one']} comes from ERPNext. Change it there, then press Sync ERPNext.")
         if kind == "items":
             return self._save_item(old, values)
         if kind == "modes" and values["type"] not in MODE_TYPES:
@@ -180,9 +180,14 @@ class Records:
         if kind == "modes" and old and old["source"] == "erpnext" and values["name"] != old["name"]:
             raise RecordError("This name comes from ERPNext, so it can't be changed here.")
         clash = self._one(
-            f"SELECT active FROM {spec['table']} WHERE name = ? COLLATE NOCASE AND id IS NOT ?",
+            f"SELECT * FROM {spec['table']} WHERE name = ? COLLATE NOCASE AND id IS NOT ?",
             values["name"], record_id or None,
         )
+        if clash and kind == "modes" and not old and not clash["local"]:
+            # Known from ERPNext only. Now it is the shop's own as well.
+            with self.conn:
+                self.conn.execute("UPDATE modes SET local = 1, active = 1, type = ? WHERE id = ?", (values["type"], clash["id"]))
+            return clash["id"]
         if clash:
             hint = "" if clash["active"] else " It is deactivated; you can activate it again."
             raise RecordError(f"There is already a {spec['one']} named {values['name']}.{hint}")
@@ -238,7 +243,7 @@ class Records:
     def set_active(self, kind: str, record_id, active: bool) -> None:
         record = self.get(kind, record_id)
         if record["locked"]:
-            raise RecordError("This comes from ERPNext. Change it there, then get items again.")
+            raise RecordError("This comes from ERPNext. Change it there, then press Sync ERPNext.")
         if not active:
             self._check_free(kind, record)
         elif kind == "tables" and not self.get("areas", record["area_id"])["active"]:
@@ -250,8 +255,11 @@ class Records:
             )
 
     def _check_free(self, kind: str, record: dict) -> None:
-        if kind == "modes" and not self._one("SELECT 1 FROM modes WHERE active = 1 AND id <> ?", record["id"]):
-            raise RecordError("Keep at least one payment mode.")
+        if kind == "modes":
+            # With and without ERPNext there has to be a way to pay.
+            for used, mine in (("local = 1", record["local"]), ("profile_position IS NOT NULL", record["profile_position"] is not None)):
+                if mine and not self._one(f"SELECT 1 FROM modes WHERE active = 1 AND {used} AND id <> ?", record["id"]):
+                    raise RecordError("Keep at least one payment mode.")
         column = {"tables": "table_id", "servers": "server_id"}.get(kind)
         if column and self._one(f"SELECT 1 FROM orders WHERE status = 'open' AND {column} = ?", record["id"]):
             raise RecordError(f"{record['name']} has an open order. Close it first.")

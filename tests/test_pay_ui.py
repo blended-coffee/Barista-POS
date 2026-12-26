@@ -300,6 +300,9 @@ def test_orders_screen(tmp_path, paper):
         assert json.loads(target.read_text("utf-8"))["count"] == 2 and messages[-1][0] == "good"
         backend.sales.saveJson(QUrl.fromLocalFile(str(tmp_path / "missing" / "x.json")))
         assert messages[-1][0] == "bad"
+        assert not find(window.contentItem(), text="Send to ERPNext")
+        backend.useERPNext(True)
+        QTest.qWait(50)
         press(window, "Send to ERPNext")
         press(window, "Send")
         assert "never contacts" in messages[-1][1]

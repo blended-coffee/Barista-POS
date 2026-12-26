@@ -63,7 +63,7 @@ RowLayout {
             Pick { key: "order_type"; label: "Type"; visible: screen.hospitality }
             Pick { key: "server"; label: "Server"; visible: screen.hospitality }
             Pick { key: "register"; label: "Register" }
-            Pick { key: "sent"; label: "ERPNext" }
+            Pick { key: "sent"; label: "ERPNext"; visible: backend.setup.useERPNext }
         }
 
         Rectangle {
@@ -88,10 +88,16 @@ RowLayout {
                 }
                 PosButton { text: "Save JSON"; enabled: screen.desk.summary.count > 0; onClicked: { files.selectedFile = files.currentFolder + "/" + screen.desk.fileName; files.open() } }
                 PosButton {
+                    visible: backend.setup.useERPNext
                     text: "Send to ERPNext"; primary: true
-                    enabled: backend.busy === "" && screen.desk.summary.unsent > 0
-                    onClicked: confirm.ask("Send " + screen.desk.summary.unsent + (screen.desk.summary.unsent === 1 ? " sale" : " sales") + " to ERPNext as "
-                        + (backend.setup.submitInvoices ? "submitted" : "draft") + " invoices?", "Send", () => screen.desk.sendToERPNext())
+                    readonly property int unsent: screen.desk.summary.unsent
+                    readonly property int drafts: screen.desk.summary.drafts
+                    enabled: backend.busy === "" && unsent + drafts > 0
+                    onClicked: confirm.ask(unsent === 0
+                        ? "Submit the invoices of " + drafts + (drafts === 1 ? " sale" : " sales") + " sent earlier, if they are still drafts?"
+                        : "Send " + unsent + (unsent === 1 ? " sale" : " sales") + " to ERPNext as " + (backend.setup.submitSales ? "submitted" : "draft") + " invoices?"
+                            + (drafts ? " Drafts sent earlier are submitted too." : ""),
+                        "Send", () => screen.desk.sendToERPNext())
                 }
             }
         }

@@ -32,7 +32,7 @@ class Cart:
         if item["tracked"]:
             raise CartError(f"{item['name']} needs a serial or batch number, which this POS can't sell yet.")
         if item["rate"] is None:
-            raise CartError(f"{item['name']} has no price. Set one in ERPNext, then get items again.")
+            raise CartError(f"{item['name']} has no price. Set one in ERPNext, then press Sync ERPNext.")
         for row, line in enumerate(self.lines):
             if (line.item_code, line.uom, line.rate) == (item["item_code"], item["uom"], item["rate"]):
                 line.qty += 1
