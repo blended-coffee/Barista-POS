@@ -1,9 +1,9 @@
 # Barista POS
 
 Offline desktop point of sale, in Python, for retail and hospitality. It can get items and prices
-from ERPNext v15 or v16, or run without ERPNext on data you enter yourself.
+from ERPNext 16, or run without ERPNext on data you enter yourself.
 
-**Status: works, but not yet tried with real equipment or a live ERPNext site.** Try both before using
+**Status: tested with ERPNext 16, but not yet tried with real equipment.** Try yours before using
 it in a shop. There is no driver for a payment terminal yet, and no refunds, discounts or split bills.
 
 ## What works
