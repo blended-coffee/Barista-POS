@@ -1,9 +1,9 @@
 # Barista POS
 
 Offline desktop point of sale, in Python, for retail and hospitality. It can get items and prices
-from ERPNext v15 or v16, or run without ERPNext on data you enter yourself.
+from ERPNext 16, or run without ERPNext on data you enter yourself.
 
-**Status: works, but not yet tried with real equipment or a live ERPNext site.** Try both before using
+**Status: tested with ERPNext 16, but not yet tried with real equipment.** Try yours before using
 it in a shop. There is no driver for a payment terminal yet, and no refunds, discounts or split bills.
 
 ## What works
@@ -12,6 +12,7 @@ it in a shop. There is no driver for a payment terminal yet, and no refunds, dis
 - **Hospitality:** tables by area, servers, Dine in and To Go, orders held open, kitchen tickets with voids.
 - **Payment:** cash with change, cards, mobile payments, and gift certificates, in any mix,
   including several cards on one sale.
+- **Loyalty cards:** customers earn points and pay with them, with the shop's own points or ERPNext's.
 - **Receipts** on an ESC/POS printer, which also opens the cash drawer for cash sales.
 - **Customer screen:** a second display with the items, total, what is left to pay and the change.
 - **Orders screen:** filter finished sales, reprint, save them as JSON, send them to ERPNext.
@@ -114,6 +115,30 @@ than the sale, the rest is lost and not given as change.
 
 If the app or computer stops during a payment, choose the register again: the payment opens where it
 was. Card payments are never charged again automatically.
+
+### Loyalty cards
+
+Turn on **Setup > Loyalty cards > Accept loyalty cards**, for each register. Then press **Pay** and scan the card, or type its
+number. If it has points, **Loyalty points** is offered as a way to pay, for all or part of the sale. Points are earned on
+what is paid in other ways.
+
+**Without ERPNext**, cards and points are kept on this computer and shared by its registers. Setup says how much to spend
+for a point and what a point is worth. A new card can be registered while paying, or in **Data > Loyalty cards**. To
+replace a lost card, change its number there: the points stay.
+
+**With ERPNext on**, its customers and Loyalty Programs are used:
+
+1. Update `barista_app` on the site, then run `bench --site your-site migrate`.
+2. Make a Loyalty Program for the POS Profile's company, with an expense account and a cost centre.
+3. On each customer, choose the program and enter the card's number in **Loyalty Card**.
+
+- The sale is sent for that customer, and ERPNext adds and subtracts the points when its invoice is submitted. So points
+  earned today can be used once today's sales are sent.
+- Points can only be used while ERPNext can be reached. Without a connection, a card used on this computer before still
+  earns points.
+- Points used on another computer are only known once that computer has sent its sales. Until then they could be used
+  twice. ERPNext then refuses the second invoice, and the sale shows why.
+- The shop's own points and ERPNext's are separate. Neither is moved to the other.
 
 To add a terminal, write a driver in `src/barista_pos/hardware/terminal.py`. It needs the bank's or
 maker's protocol document.

@@ -1,4 +1,4 @@
-"""Data the user keeps by hand: items, groups, payment modes, cashiers, servers, areas and tables."""
+"""Data the user keeps by hand: items, groups, payment modes, loyalty cards, cashiers, servers, areas and tables."""
 
 import hashlib
 import hmac
@@ -39,6 +39,10 @@ KINDS = {
     "modes": {
         "label": "Payments", "one": "payment mode", "table": "modes", "hospitality": False,
         "fields": [_f("name", "Name"), _f("type", "Works like", "choice", initial="General")],
+    },
+    "cards": {
+        "label": "Loyalty cards", "one": "loyalty card", "table": "loyalty_cards", "hospitality": False,
+        "fields": [_f("name", "Card number"), _f("holder", "Customer", required=False)],
     },
     "cashiers": {
         "label": "Cashiers", "one": "cashier", "table": "cashiers", "hospitality": False,
@@ -135,6 +139,13 @@ class Records:
                 "SELECT t.id, t.name, a.name || ', ' || t.seats || ' seats' AS note, t.active FROM dining_tables t "
                 "JOIN areas a ON a.id = t.area_id WHERE t.name LIKE :t ESCAPE '\\' "
                 "ORDER BY t.active DESC, a.position, a.name, t.name COLLATE NOCASE"
+            )
+        elif kind == "cards":
+            sql = (
+                "SELECT c.id, c.name, c.active, (SELECT COALESCE(SUM(points), 0) FROM loyalty_entries WHERE card_id = c.id) "
+                "|| ' points' || CASE c.holder WHEN '' THEN '' ELSE ', ' || c.holder END AS note FROM loyalty_cards c "
+                "WHERE c.name LIKE :t ESCAPE '\\' OR c.holder LIKE :t ESCAPE '\\' "
+                "ORDER BY c.active DESC, c.name COLLATE NOCASE"
             )
         else:
             extra = {"groups": ", source", "modes": ", source, local, type AS note"}.get(kind, "")

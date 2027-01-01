@@ -71,6 +71,7 @@ class Settings:
     terminal: str = ""  # only "simulator", and only in the demo
     scanner_port: str = ""  # empty for a scanner that types like a keyboard
     submit_sales: bool = True  # not submit_invoices, which was saved as off before this became the default
+    loyalty: bool = False  # accept loyalty cards: ERPNext's if it is used, otherwise the shop's own
     customer_screen: str = ""  # a screen's name, or "window"
     promo: bool = False  # show the pictures below beside the sale on the customer screen
     promo_images: list[str] = field(default_factory=list)

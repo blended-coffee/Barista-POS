@@ -11,6 +11,8 @@ Dialog {
     property string mode: ""
     readonly property var chosen: pay.modes.find(m => m.mode === mode) || ({ mode: "", type: "", cash: false, bank: false })
     readonly property bool onTerminal: s.terminal === true && chosen.bank && !byHand
+    readonly property var loyalty: s.loyalty || ({})
+    readonly property bool points: chosen.type === "Points"
     property bool byHand: false  // the terminal is set up, but its code is being typed
     property bool fresh: true  // the next key replaces the suggested amount
     property int confirming: 0
@@ -18,7 +20,7 @@ Dialog {
     closePolicy: Popup.NoAutoClose
 
     function pick(name) { mode = name; byHand = false; problem.text = ""; reference.clear(); suggest() }
-    function suggest() { amount.text = s.dueText || ""; fresh = true }
+    function suggest() { amount.text = points ? String(loyalty.canUse) : s.dueText || ""; fresh = true }
     function key(k) {
         if (k === "⌫") amount.text = fresh ? "" : amount.text.slice(0, -1)
         else amount.text = (fresh ? "" : amount.text) + k
@@ -26,20 +28,28 @@ Dialog {
     }
     function submit() {
         // Enter on the amount moves on to the code, so a card needs no mouse.
-        if (!chosen.cash && !onTerminal && reference.text.trim() === "" && !reference.activeFocus) { reference.forceActiveFocus(); return }
+        if (!chosen.cash && !points && !onTerminal && reference.text.trim() === "" && !reference.activeFocus) { reference.forceActiveFocus(); return }
         const extra = Number(amount.text.replace(/,/g, "")) - Number(s.dueText)
         if (chosen.type === "Gift" && extra > 0)
             confirm.ask("This certificate is worth " + extra.toFixed(2) + " more than what is left to pay. The rest is lost and isn't given as change.", "Use it", take)
         else take()
     }
     function take() {
-        problem.text = onTerminal ? pay.charge(mode, amount.text) : pay.take(mode, amount.text, reference.text)
+        problem.text = points ? pay.redeem(amount.text) : onTerminal ? pay.charge(mode, amount.text) : pay.take(mode, amount.text, reference.text)
         if (problem.text === "") { reference.clear(); amount.forceActiveFocus(); amount.selectAll() }
+    }
+    function pickFirst() {
+        const first = pay.modes.find(m => m.cash) || pay.modes[0]
+        pick(first ? first.mode : "")
+    }
+    function addCard() {
+        cardProblem.text = backend.loyalty.accept(cardNumber.text)
+        if (cardProblem.text === "") amount.forceActiveFocus()
     }
     function begin() {
         confirming = 0
-        const first = pay.modes.find(m => m.cash) || pay.modes[0]
-        pick(first ? first.mode : "")
+        cardNumber.clear(); cardProblem.text = ""
+        pickFirst()
         open()
         amount.forceActiveFocus()
     }
@@ -47,7 +57,19 @@ Dialog {
         target: dialog.pay
         function onOpened() { dialog.begin() }
         function onClosed() { dialog.close() }
-        function onChanged() { if (dialog.s.active && !dialog.s.done) dialog.suggest(); else if (dialog.s.done) next.forceActiveFocus() }
+        function onChanged() {
+            if (dialog.loyalty.has) { cardNumber.clear(); cardProblem.text = "" }
+            // Points are no longer offered once they are used up or the card is removed.
+            if (dialog.s.active && !dialog.s.done && !dialog.pay.modes.some(m => m.mode === dialog.mode)) dialog.pickFirst()
+            else if (dialog.s.active && !dialog.s.done) dialog.suggest()
+            else if (dialog.s.done) next.forceActiveFocus()
+        }
+    }
+    Connections {
+        target: backend.loyalty
+        // The scanner typed the card's number into whichever field had the focus.
+        function onScanned() { reference.clear(); cardNumber.clear(); cardProblem.text = "" }
+        function onUnknown(number) { confirm.ask("Loyalty card " + number + " isn't registered yet. Register it now?", "Register", () => cardProblem.text = backend.loyalty.register(number)) }
     }
 
     contentItem: Item {
@@ -70,6 +92,32 @@ Dialog {
                     color: dialog.s.over ? Theme.bad : Theme.muted; wrapMode: Text.Wrap
                     text: dialog.s.over ? "More was paid than the total. Remove a payment." : "Left to pay of " + (dialog.s.total || "")
                 }
+                Rectangle {
+                    visible: dialog.loyalty.shown === true && dialog.loyalty.has
+                    Layout.fillWidth: true
+                    implicitHeight: cardBox.implicitHeight + 16
+                    radius: 12; color: Theme.raised
+                    RowLayout {
+                        id: cardBox
+                        anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 14; rightMargin: 6 }
+                        ColumnLayout {
+                            spacing: 2
+                            Label { text: dialog.loyalty.title || ""; font.weight: Font.Medium; Layout.fillWidth: true }
+                            Label { text: dialog.loyalty.asking ? "Checking points" : dialog.loyalty.points || ""; color: Theme.muted; font.pixelSize: Theme.small; Layout.fillWidth: true }
+                            Label { visible: !!dialog.loyalty.note; text: dialog.loyalty.note || ""; color: Theme.warn; font.pixelSize: Theme.small; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                        }
+                        PosButton { plain: true; text: "Remove card"; enabled: !dialog.s.charging; onClicked: cardProblem.text = backend.loyalty.remove() }
+                    }
+                }
+                RowLayout {
+                    visible: dialog.loyalty.shown === true && !dialog.loyalty.has
+                    Layout.fillWidth: true
+                    spacing: 8
+                    enabled: !dialog.s.charging && !dialog.loyalty.asking
+                    Field { id: cardNumber; objectName: "cardNumber"; Layout.fillWidth: true; placeholderText: "Loyalty card"; maximumLength: 140; onAccepted: dialog.addCard() }
+                    PosButton { text: dialog.loyalty.asking ? "Checking" : "Add card"; onClicked: dialog.addCard() }
+                }
+                Label { id: cardProblem; visible: text !== ""; color: Theme.bad; Layout.fillWidth: true; wrapMode: Text.Wrap }
                 Repeater {
                     model: dialog.s.payments || []
                     Rectangle {
@@ -92,7 +140,7 @@ Dialog {
                                     visible: paid.modelData.status === "taken"
                                     plain: true; text: "Remove"; enabled: !dialog.s.charging
                                     onClicked: {
-                                        if (paid.modelData.cash) { dialog.pay.remove(paid.modelData.id); return }
+                                        if (!paid.modelData.refund) { dialog.pay.remove(paid.modelData.id); return }
                                         const id = paid.modelData.id
                                         confirm.ask("Refund " + paid.modelData.mode + " " + paid.modelData.amount + " to the customer first. Remove it here?", "Remove", () => dialog.pay.remove(id))
                                     }
@@ -159,7 +207,7 @@ Dialog {
                 }
                 Label {
                     color: Theme.muted; font.pixelSize: Theme.small
-                    text: ({ Cash: "Cash received", Bank: "Amount on this card", Gift: "Value of the certificate" })[dialog.chosen.type] || "Amount paid this way"
+                    text: ({ Cash: "Cash received", Bank: "Amount on this card", Gift: "Value of the certificate", Points: "Points to use" })[dialog.chosen.type] || "Amount paid this way"
                 }
                 Field {
                     id: amount
@@ -175,7 +223,7 @@ Dialog {
                 Label {
                     visible: !dialog.chosen.cash
                     Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.small
-                    text: ({ Bank: "More than one card? Enter what this card pays, then add the next.", Gift: "More than one certificate? Add them one at a time." })[dialog.chosen.type] || "You can pay the rest another way."
+                    text: dialog.points ? dialog.loyalty.rate : ({ Bank: "More than one card? Enter what this card pays, then add the next.", Gift: "More than one certificate? Add them one at a time." })[dialog.chosen.type] || "You can pay the rest another way."
                 }
                 Flow {
                     visible: dialog.chosen.cash
@@ -192,7 +240,7 @@ Dialog {
                 }
                 Field {
                     id: reference
-                    visible: !dialog.chosen.cash && !dialog.onTerminal
+                    visible: !dialog.chosen.cash && !dialog.points && !dialog.onTerminal
                     Layout.fillWidth: true
                     placeholderText: ({ Bank: "Approval code", Gift: "Certificate number" })[dialog.chosen.type] || "Reference number"
                     onAccepted: dialog.submit()
@@ -219,7 +267,7 @@ Dialog {
                     primary: true
                     font.pixelSize: 18; font.weight: Font.DemiBold
                     enabled: dialog.s.settled ? (dialog.s.payments || []).length === 0 : dialog.mode !== "" && !dialog.s.over
-                    text: dialog.s.settled ? "Finish sale" : dialog.onTerminal ? "Charge card" : "Take " + dialog.mode.toLowerCase()
+                    text: dialog.s.settled ? "Finish sale" : dialog.onTerminal ? "Charge card" : dialog.points ? "Use points" : "Take " + dialog.mode.toLowerCase()
                     onClicked: dialog.s.settled ? dialog.pay.finish() : dialog.submit()
                 }
                 PosButton {
@@ -246,6 +294,7 @@ Dialog {
             }
             Label { text: (dialog.s.receipt || "") + (dialog.s.hasChange ? ", total " + dialog.s.total : ""); color: Theme.muted; Layout.fillWidth: true }
             Label { visible: !!dialog.s.unused; text: (dialog.s.unused || "") + " of the gift certificate wasn't used"; color: Theme.warn; Layout.fillWidth: true }
+            Label { visible: !!dialog.s.loyaltyNote; text: dialog.s.loyaltyNote || ""; color: Theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
             PosButton {
                 id: next
                 Layout.fillWidth: true; Layout.topMargin: 18

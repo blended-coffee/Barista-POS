@@ -8,6 +8,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Property, QObject, QThreadPool, QUrl, Signal, Slot
 
+from ..core.loyalty import ending
 from ..core.sales import SalesStore, export
 from ..db import Database
 from ..erpnext.client import ERPNextClient
@@ -142,6 +143,7 @@ class SalesDesk(QObject):
                 x for x in (
                     self._who(sale) if sale["order_type"] != "retail" else "", sale["server"] and f"Server {sale['server']}",
                     f"Cashier {sale['cashier']}", sale["register_name"],
+                    f"Loyalty card {ending(sale['loyalty']['card'])}" if sale.get("loyalty") else "",
                 ) if x
             ),
             "lines": [

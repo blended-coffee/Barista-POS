@@ -29,13 +29,14 @@ from ..hardware.tickets import OFFICE
 from .data import DataEditor
 from .floor import Floor
 from .kitchen import KitchenLink
+from .loyalty import Loyalty
 from .pay import Pay
 from .sales import SalesDesk
 
 PAGE = 60
 SCHEMES = {"system": Qt.ColorScheme.Unknown, "light": Qt.ColorScheme.Light, "dark": Qt.ColorScheme.Dark}
 # Settings the Setup screen may change directly.
-OPTIONS = ("receipt_auto", "receipt_footer", "drawer", "terminal", "scanner_port", "submit_sales", "customer_screen", "promo", "kitchen_display")
+OPTIONS = ("receipt_auto", "receipt_footer", "drawer", "terminal", "scanner_port", "submit_sales", "customer_screen", "promo", "kitchen_display", "loyalty")
 
 
 def _local_date(utc: str) -> str:
@@ -187,6 +188,7 @@ class Backend(QObject):
         self._kitchen = KitchenLink(self)
         self._floor = Floor(self)
         self._sales = SalesDesk(self)
+        self._loyalty = Loyalty(self)
         self._pay = Pay(self)
         self._scanner = SerialScanner(self)
         self._scanner.code.connect(self._scan)
@@ -204,6 +206,10 @@ class Backend(QObject):
     @Property(QObject, constant=True)
     def kitchen(self):
         return self._kitchen
+
+    @Property(QObject, constant=True)
+    def loyalty(self):
+        return self._loyalty
 
     @Property(QObject, constant=True)
     def pay(self):
@@ -306,6 +312,8 @@ class Backend(QObject):
         }
 
     def refresh_cart(self) -> None:
+        if not self.cart.lines:
+            self._loyalty.kept = None  # the next customer must not get this one's card
         self._cart_model.sync(
             [
                 {
@@ -366,7 +374,8 @@ class Backend(QObject):
         """Add by barcode or item code, whether scanned or typed."""
         item = self.db.item_by_barcode(code.strip())
         if not item:
-            self.message.emit("bad", f"No item has the code {code.strip()}.")
+            hint = " Scan loyalty cards after pressing Pay." if self.settings.loyalty else ""
+            self.message.emit("bad", f"No item has the code {code.strip()}.{hint}")
             return False
         self._add(item)
         return True
@@ -409,7 +418,7 @@ class Backend(QObject):
                     return True
                 if self._pay.active:
                     # A barcode must never be taken as an amount of money.
-                    self._pay.ignore_scan()
+                    self._pay.scan(code)
                     return True
         return False
 
@@ -418,6 +427,8 @@ class Backend(QObject):
         if self._scan_on:
             self.scanned.emit(code)
             self.addCode(code)
+        elif self._pay.active:
+            self._pay.scan(code)
 
     @Property("QStringList", notify=settingsChanged)
     def scannerPorts(self):
@@ -444,7 +455,7 @@ class Backend(QObject):
             "receiptKind": s.receipt_kind, "receiptTarget": s.receipt_target, "receiptWidth": s.receipt_width,
             "receiptAuto": s.receipt_auto, "receiptFooter": s.receipt_footer, "drawer": s.drawer,
             "terminal": s.terminal, "scannerPort": s.scanner_port, "submitSales": s.submit_sales,
-            "customerScreen": s.customer_screen, "promo": s.promo, "demo": self.demo,
+            "loyalty": s.loyalty, "customerScreen": s.customer_screen, "promo": s.promo, "demo": self.demo,
             "fromERPNext": "downloaded_at" in self._profile,
         }
 

@@ -78,6 +78,12 @@ RowLayout {
             Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
             text: "Sales use the payment methods of your POS Profile. Local ones are used when ERPNext is off in Setup."
         }
+        Label {
+            visible: screen.kind === "cards"
+            Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
+            text: backend.setup.useERPNext ? "With ERPNext on, cards and points are those of its customers. The ones here are used when it is off."
+                : !backend.setup.loyalty ? "Turn on loyalty cards in Setup to use these." : "New cards can also be registered during a payment."
+        }
         ListView {
             id: list
             Layout.fillWidth: true
@@ -104,7 +110,7 @@ RowLayout {
                     spacing: 14
                     opacity: row.modelData.active ? 1 : 0.55
                     Label { Layout.leftMargin: 16; Layout.fillWidth: true; text: row.modelData.name; font.weight: Font.Medium }
-                    Label { Layout.preferredWidth: 150; text: row.modelData.note; color: Theme.muted }
+                    Label { Layout.preferredWidth: screen.kind === "cards" ? 360 : 150; text: row.modelData.note; color: Theme.muted }
                     Label { visible: screen.kind === "items"; Layout.preferredWidth: 90; horizontalAlignment: Text.AlignRight; text: row.modelData.price || "No price" }
                     Label {
                         Layout.preferredWidth: 90; Layout.rightMargin: 16; horizontalAlignment: Text.AlignRight

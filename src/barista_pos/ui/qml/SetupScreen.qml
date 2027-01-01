@@ -343,6 +343,34 @@ Flickable {
         }
 
         Card {
+            id: loyalty
+            heading: "Loyalty cards"
+            readonly property bool own: backend.setup.loyalty && !backend.setup.useERPNext
+            Toggle { objectName: "loyaltyToggle"; text: "Accept loyalty cards"; checked: backend.setup.loyalty; onToggled: backend.setOption("loyalty", checked) }
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
+                text: backend.setup.useERPNext ? "Uses the customers and Loyalty Programs in ERPNext. Needs barista_app there, and the card's number in the customer's Loyalty Card field."
+                    : "Cards and points are kept on this computer. Customers earn points on what they pay and can pay with them."
+            }
+            RowLayout {
+                visible: loyalty.own
+                Layout.fillWidth: true
+                spacing: 10
+                ColumnLayout { Layout.fillWidth: true; Layout.preferredWidth: 1; Caption { text: "Spend this much for 1 point" } Field { id: spend; Layout.fillWidth: true; text: backend.loyalty.rules.spend } }
+                ColumnLayout { Layout.fillWidth: true; Layout.preferredWidth: 1; Caption { text: "1 point is worth" } Field { id: pointValue; Layout.fillWidth: true; text: backend.loyalty.rules.value } }
+            }
+            Label { visible: loyalty.own; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.small; text: "Used by every register on this computer. Points already earned get the new worth too." }
+            Label { id: rulesProblem; visible: text !== ""; color: Theme.bad; Layout.fillWidth: true; wrapMode: Text.Wrap }
+            RowLayout {
+                visible: loyalty.own
+                Layout.topMargin: 6
+                spacing: 8
+                PosButton { text: "Save points"; onClicked: rulesProblem.text = backend.loyalty.setRules(spend.text, pointValue.text) }
+                PosButton { text: "Cards"; onClicked: page.openData("cards") }
+            }
+        }
+
+        Card {
             heading: "ERPNext"
             Toggle { objectName: "erpnextToggle"; text: "Use ERPNext"; checked: backend.setup.useERPNext; onToggled: backend.useERPNext(checked) }
             Label {
