@@ -144,6 +144,25 @@ UPDATE modes SET position = CASE lower(name) WHEN 'cash' THEN 0 WHEN 'card' THEN
 -- Getting items used to switch these off.
 UPDATE modes SET active = 1 WHERE local = 1 AND EXISTS (SELECT 1 FROM modes WHERE source = 'erpnext');
 """,
+    """
+-- The shop's own loyalty cards, shared by its registers. `name` is the card's number.
+CREATE TABLE loyalty_cards (
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, holder TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1
+);
+-- Points earned (above zero) and used (below). Their sum is the balance.
+CREATE TABLE loyalty_entries (
+    id INTEGER PRIMARY KEY, card_id INTEGER NOT NULL REFERENCES loyalty_cards (id),
+    order_id INTEGER REFERENCES orders (id), points INTEGER NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX loyalty_entries_card ON loyalty_entries (card_id);
+-- Cards of ERPNext's customers that were used here.
+CREATE TABLE erpnext_cards (
+    card TEXT PRIMARY KEY COLLATE NOCASE, holder TEXT NOT NULL, customer TEXT NOT NULL, program TEXT NOT NULL
+);
+ALTER TABLE orders ADD COLUMN loyalty TEXT;  -- the card on it, as JSON
+ALTER TABLE payments ADD COLUMN points INTEGER NOT NULL DEFAULT 0;
+""",
 ]
 
 ITEM_COLUMNS = "item_code, name, item_group, uom, rate, image, tax_rates, tracked"

@@ -55,9 +55,10 @@ class ERPNextClient:
     def __exit__(self, *_):
         self._http.close()
 
-    def call(self, method: str, **params):
+    def call(self, method: str, timeout: float = 30, **params):
         params = {k: v if isinstance(v, str) else json.dumps(v) for k, v in params.items()}
-        return self._request("GET", method, params=params).get("message")
+        limits = httpx.Timeout(timeout, connect=min(timeout, 10))
+        return self._request("GET", method, params=params, timeout=limits).get("message")
 
     def post(self, method: str, timeout: float = 150, **body):
         """Make a change. Raises Unanswered if ERPNext may have made it without telling us."""

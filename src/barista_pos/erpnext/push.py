@@ -7,6 +7,7 @@ wants dated today, so it can't take yesterday's sales.
 import re
 from decimal import Decimal
 
+from ..core.loyalty import POINTS
 from ..core.sales import SalesStore, maybe_running
 from .client import ERPNextClient, ERPNextError, PermissionDenied, Unanswered, Unreachable
 from .kitchen import installed, submit_invoice, walk_in_customer
@@ -33,6 +34,14 @@ def remarks(sale: dict) -> str:
 
 def invoice(sale: dict, profile: dict) -> dict:
     source = sale["erpnext"] or {**profile, "pos_profile": profile["name"]}
+    card = sale.get("loyalty") or {}
+    payments = [
+        # What was kept, not what was handed over, so there is no change to book.
+        {"mode_of_payment": p["mode"], "amount": float(p["amount"]), "reference_no": p["reference"]}
+        for p in sale["payments"] if p["type"] != POINTS
+    ]
+    if card.get("used") and not payments:  # ERPNext wants a payment mode, even if points paid for all of it
+        payments = [{"mode_of_payment": card["zero_mode"], "amount": 0}]
     day, clock = sale["closed_at"][:10], sale["closed_at"][11:19]
     return {
         "doctype": "Sales Invoice", "is_pos": 1, "pos_profile": source["pos_profile"],
@@ -53,12 +62,19 @@ def invoice(sale: dict, profile: dict) -> dict:
             }
             for x in sale["lines"]
         ],
-        # What was kept, not what was handed over, so there is no change to book.
-        "payments": [
-            {"mode_of_payment": p["mode"], "amount": float(p["amount"]), "reference_no": p["reference"]}
-            for p in sale["payments"]
-        ],
+        "payments": payments,
+        **_loyalty(card),
     }
+
+
+def _loyalty(card: dict) -> dict:
+    """What a loyalty card of ERPNext's changes. ERPNext gives the points when the invoice is submitted."""
+    if card.get("source") != "erpnext":
+        return {}
+    out = {"customer": card["customer"], "loyalty_program": card["program"]}
+    if card["used"]:
+        out |= {"redeem_loyalty_points": 1, "loyalty_points": card["used"], "loyalty_amount": float(card["amount"])}
+    return out
 
 
 def problem(sale: dict, profile: dict, erpnext_items: set[str], modes: set[str]) -> str:
@@ -71,7 +87,9 @@ def problem(sale: dict, profile: dict, erpnext_items: set[str], modes: set[str])
     if not sale["erpnext"]:
         if sale["taxes"] or profile["taxes"]:
             return "It was sold before this register used the POS Profile, so its taxes don't match. Enter it by hand."
-    missing = [p["mode"] for p in sale["payments"] if p["mode"] not in modes]
+    if (card := sale.get("loyalty")) and card["source"] == "local" and card["used"]:
+        return "It was partly paid with this shop's own loyalty points, which ERPNext doesn't know. Enter it by hand."
+    missing = [p["mode"] for p in sale["payments"] if p["type"] != POINTS and p["mode"] not in modes]
     if missing:
         return f"The payment mode {missing[0]} isn't in the POS Profile. Add it there, then press Sync ERPNext."
     return ""

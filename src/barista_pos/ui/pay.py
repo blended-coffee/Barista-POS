@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 from PySide6.QtCore import Property, QObject, QThreadPool, Signal, Slot
 
 from ..core.cart import Cart
+from ..core.loyalty import MODE, POINTS, for_sale, worth
 from ..core.orders import RETAIL, Order, OrderError, check_ready, kitchen_changes
 from ..core.sales import SalesStore, build_sale, quick_cash
 from ..core.totals import ZERO, rnd
@@ -51,6 +52,7 @@ class Pay(QObject):
                 "total": money(Decimal(self.done["total"]), True), "change": money(Decimal(self.done["change"]), True),
                 "hasChange": bool(Decimal(self.done["change"])), "canPrint": bool(self.b.settings.receipt_kind),
                 "unused": money(Decimal(self.done["unused"])) if Decimal(self.done["unused"]) else "",
+                "loyaltyNote": self._loyalty_note(self.done["loyalty"]),
             }
         if not self.order:
             return {"active": False, "done": False}
@@ -64,15 +66,35 @@ class Pay(QObject):
                 {
                     "id": p["id"], "mode": p["mode"], "amount": money(Decimal(p["amount"])), "reference": p["reference"],
                     "status": "charging" if p["id"] == self.charging else "taken" if p["status"] == "taken" else "unknown",
-                    "cash": p["type"] == "Cash",
+                    "refund": p["type"] not in ("Cash", POINTS),  # money has to be given back elsewhere
                 }
                 for p in self._rows()
             ],
+            "loyalty": self.b.loyalty.state(due),
         }
+
+    @staticmethod
+    def _loyalty_note(loyalty: dict | None) -> str:
+        if not loyalty:
+            return ""
+        if loyalty["source"] == "erpnext":
+            return "ERPNext adds the points once this sale is sent and submitted."
+        return f"Earned {loyalty['earned']:,} points. The card now has {loyalty['balance']:,}."
 
     @property
     def active(self) -> bool:
         return bool(self.order or self.done)
+
+    def scan(self, code: str) -> None:
+        """Only a loyalty card is of use here."""
+        loyalty = self.b.loyalty
+        if not loyalty.on or not self._ready() or self.b.db.item_by_barcode(code):
+            self.ignore_scan()
+            return
+        self.changed.emit()  # puts the suggested amount back
+        loyalty.scanned.emit()
+        if problem := loyalty.accept(code):
+            self.b.message.emit("bad", problem)
 
     def ignore_scan(self) -> None:
         self.b.message.emit("info", "Finish this payment before scanning.")
@@ -80,7 +102,10 @@ class Pay(QObject):
 
     @Property("QVariantList", notify=changed)
     def modes(self):
-        return [{"mode": m["mode"], "type": m["type"], "cash": m["type"] == "Cash", "bank": m["type"] == "Bank"} for m in self.b.payment_modes()]
+        modes = [{"mode": m["mode"], "type": m["type"], "cash": m["type"] == "Cash", "bank": m["type"] == "Bank"} for m in self.b.payment_modes()]
+        if self.order and self.b.loyalty.usable(self._due()):
+            modes.append({"mode": MODE, "type": POINTS, "cash": False, "bank": False})
+        return modes
 
     def _title(self) -> str:
         return self.b.customer if self.order.order_type == RETAIL else self.b.floor._title(self.order)
@@ -118,6 +143,7 @@ class Pay(QObject):
 
     def _open(self, order: Order, cart: Cart) -> None:
         self.order, self.cart = order, cart
+        self.b.loyalty.opened()
         self.changed.emit()
         self.opened.emit()
 
@@ -159,6 +185,7 @@ class Pay(QObject):
             self.b.message.emit("bad", "Remove the payments first.")
             return
         elif self.order.order_type == RETAIL:
+            self.b.loyalty.kept = self.b.loyalty.card()
             self.orders.discard(self.order.id)
         self.order = self.cart = None
         self.changed.emit()
@@ -202,6 +229,25 @@ class Pay(QObject):
             if kind == "Gift" and (used := self.sales.gift_used(reference)):
                 return f"Certificate {reference} was already used on {used}."
         self.sales.add_payment(self.order.id, mode, kind, min(amount, due), amount, reference)
+        self._finish_if_paid()
+        return ""
+
+    @Slot(str, result=str)
+    def redeem(self, text: str) -> str:
+        """Pay with points of the loyalty card."""
+        card = self.b.loyalty.card()
+        if not self._ready() or not card:
+            return ""
+        text = text.replace(",", "").strip()
+        if not (text.isascii() and text.isdigit() and int(text)):
+            return "Enter the points as a whole number."
+        points, most = int(text), self.b.loyalty.usable(self._due())
+        if points > most:
+            return f"At most {most:,} points can be used on this sale."
+        amount = worth(points, Decimal(card["value"]))
+        if not amount:
+            return "That is too few points to be worth anything."
+        self.sales.add_payment(self.order.id, MODE, POINTS, amount, reference=str(points), points=points)
         self._finish_if_paid()
         return ""
 
@@ -283,7 +329,9 @@ class Pay(QObject):
         }
         kitchen = kitchen_changes(self.cart) if order.order_type != RETAIL else []
         try:
-            sale = build_sale(order, self.cart, self._rows(), names, b.profile)
+            card, rows = b.loyalty.card(), self._rows()
+            loyalty = for_sale(card, rows, self._total(), b.payment_modes()[0]["mode"]) if card else None
+            sale = build_sale(order, self.cart, rows, names, b.profile, loyalty)
             sale = self.sales.complete(order.id, s.id, sale)
         except (OrderError, sqlite3.Error) as e:
             b.message.emit("bad", f"The sale couldn't be finished, but its payments are kept. {e}")

@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
+from ..core.loyalty import ending
+
 INIT = b"\x1b@\x1bt\x00"  # reset, then code page 437
 CUT = b"\n\n\n\n\x1dV\x42\x00"
 OPEN_DRAWER = b"\x1bp\x00\x19\xfa\x1bp\x01\x19\xfa"  # either pin; drawers are wired to one or the other
@@ -117,6 +119,10 @@ def receipt(sale: dict, shop: str, footer: str = "", width: int = 42, copy: bool
         rows.append(Row("Change", money(sale["change"])))
     if Decimal(sale.get("unused", 0)):
         rows.append(Row("Gift certificate, not used", money(sale["unused"])))
+    if card := sale.get("loyalty"):
+        rows += [Row("", rule=True), Row(f"Loyalty card {ending(card['card'])}")]
+        if card["source"] == "local":
+            rows += [Row("Points earned", str(card["earned"])), Row("Points now", str(card["balance"]))]
     if footer:
         rows += [Row(""), Row(footer, center=True)]
     return render(rows, width)

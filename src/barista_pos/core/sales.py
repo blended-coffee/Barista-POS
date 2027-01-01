@@ -5,6 +5,7 @@ import sqlite3
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 
+from . import loyalty as loyalty_cards
 from .cart import Cart
 from .orders import Change, Order, OrderError
 from .totals import ZERO, rnd
@@ -23,10 +24,12 @@ def quick_cash(due: Decimal) -> list[Decimal]:
     return [due, *sorted(u for u in ups if u > due)[:4]]
 
 
-def build_sale(order: Order, cart: Cart, payments: list[dict], names: dict, profile: dict) -> dict:
+def build_sale(
+    order: Order, cart: Cart, payments: list[dict], names: dict, profile: dict, loyalty: dict | None = None,
+) -> dict:
     """Everything about the sale as plain JSON values, so later changes to data can't alter it.
 
-    `names` holds register, register_name, cashier, table, server and number.
+    `names` holds register, register_name, cashier, table, server and number. `loyalty` is from loyalty.for_sale.
     """
     t = cart.totals()
     # Cash is given back. What is left on a gift certificate isn't.
@@ -54,6 +57,7 @@ def build_sale(order: Order, cart: Cart, payments: list[dict], names: dict, prof
         "payments": [{k: p[k] for k in ("mode", "type", "amount", "tendered", "reference")} for p in payments],
         "change": str(rnd(over(True))),
         "unused": str(rnd(over(False))),
+        "loyalty": loyalty,
         "erpnext": {
             "pos_profile": profile["name"], "company": profile["company"], "customer": profile["customer"],
             "price_list": profile["price_list"], "currency": profile["currency"], "warehouse": profile["warehouse"],
@@ -75,15 +79,15 @@ class SalesStore:
 
     def add_payment(
         self, order_id: int, mode: str, kind: str, amount: Decimal, tendered: Decimal | None = None,
-        reference: str = "", status: str = "taken",
+        reference: str = "", status: str = "taken", points: int = 0,
     ) -> int:
         with self.conn:
             return self.conn.execute(
-                "INSERT INTO payments (order_id, mode, type, amount, tendered, reference, status, taken_at) "
-                "SELECT id, ?, ?, ?, ?, ?, ?, ? FROM orders WHERE id = ? AND status = 'open'",
+                "INSERT INTO payments (order_id, mode, type, amount, tendered, reference, status, points, taken_at) "
+                "SELECT id, ?, ?, ?, ?, ?, ?, ?, ? FROM orders WHERE id = ? AND status = 'open'",
                 (
                     mode, kind, str(amount), str(amount if tendered is None else tendered), reference, status,
-                    _now(), order_id,
+                    points, _now(), order_id,
                 ),
             ).lastrowid
 
@@ -131,6 +135,11 @@ class SalesStore:
                 "receipt_no": receipt, **sale,
                 "closed_at": datetime.fromisoformat(closed).astimezone().isoformat(timespec="seconds"),
             }
+            if sale.get("loyalty") and sale["loyalty"]["source"] == "local":
+                left = loyalty_cards.book(self.conn, order_id, sale["loyalty"])
+                if left < sale["loyalty"]["earned"]:
+                    raise OrderError("The loyalty card doesn't have that many points any more. Remove that payment.")
+                sale["loyalty"] = {**sale["loyalty"], "balance": left}
             self.conn.execute("UPDATE registers SET last_receipt = ? WHERE id = ?", (number, register_id))
             done = self.conn.execute(
                 "UPDATE orders SET status = 'paid', closed_at = ?, receipt_no = ?, sale = ?, total = ? "

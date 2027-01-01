@@ -1,6 +1,8 @@
 """The calls to barista_app. The contract is docs/pos_api.md there."""
 
-from .client import ERPNextClient, ERPNextError
+from decimal import Decimal
+
+from .client import ERPNextClient, ERPNextError, Unanswered, Unreachable
 
 API_VERSION = 1
 METHODS = "barista_app.api.pos."
@@ -27,6 +29,29 @@ def walk_in_customer(client: ERPNextClient) -> str:
 def submit_invoice(client: ERPNextClient, name: str) -> None:
     """Raises ERPNextError with the reason if it stays a draft."""
     _check(client.post(METHODS + "submit_invoice", name=name))
+
+
+def loyalty_card(client: ERPNextClient, pos_profile: str, card: str) -> dict:
+    """Whose card it is, as the dict core/loyalty.py describes. Raises ERPNextError with the reason if it can't be used."""
+    try:
+        # A customer is waiting, so give up early.
+        answer = _check(client.call(METHODS + "loyalty_card", timeout=8, pos_profile=pos_profile, card=card))
+    except (Unanswered, Unreachable):
+        raise
+    except ERPNextError as e:
+        if "Failed to get method" in str(e) or "not installed" in str(e):
+            raise ERPNextError("Loyalty cards need the latest barista_app on your ERPNext site.") from None
+        raise
+    if not answer.get("ok"):
+        raise ERPNextError(str(answer.get("reason") or "ERPNext doesn't accept this loyalty card."))
+    try:
+        return {
+            "source": "erpnext", "card": card, "holder": str(answer["customer_name"]), "customer": answer["customer"],
+            "program": answer["loyalty_program"], "points": int(answer["points"]),
+            "value": str(Decimal(answer["point_value"])), "online": True, "note": str(answer.get("note") or ""),
+        }
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+        raise ERPNextError("barista_app gave an answer this POS doesn't understand.") from None
 
 
 def check(client: ERPNextClient, pos_profile: str) -> str:
